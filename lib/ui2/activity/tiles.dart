@@ -57,6 +57,15 @@ bool get mapTilesAllowed => Prefs.getBool(kMapTilesConsent, false);
 
 void setMapTilesAllowed(bool on) => Prefs.setBool(kMapTilesConsent, on);
 
+/// Whether the workout screen draws the route. Default off: the route card
+/// shows a single pin where the session started. Painted on the phone; no
+/// tiles either way.
+const kWorkoutMapPref = 'workout.show_map';
+
+bool get workoutMapOn => Prefs.getBool(kWorkoutMapPref, false);
+
+void setWorkoutMapOn(bool on) => Prefs.setBool(kWorkoutMapPref, on);
+
 const _tileSize = 256;
 
 /// Requests in flight at once. OSM's usage policy caps this at two and treats
@@ -365,7 +374,11 @@ Future<RouteMosaic?> buildRouteMosaic(
   try {
     // [_maxParallel] at a time, and stop at the first failure: the card needs
     // every tile, so there is nothing to gain from asking for the rest.
-    for (var i = 0; i < want.length && !missing; i += _maxParallel) {
+    // Consent is re-read per batch: switching the map off mid-fetch stops the
+    // requests, and the incomplete mosaic is dropped below.
+    for (var i = 0;
+        i < want.length && !missing && mapTilesAllowed;
+        i += _maxParallel) {
       await Future.wait([
         for (final (x, y) in want.skip(i).take(_maxParallel))
           _tile(z, (x % n + n) % n, y, client).then((img) {

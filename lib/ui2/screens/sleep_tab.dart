@@ -8,8 +8,10 @@
 
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'package:provider/provider.dart';
 
 import '../../l10n/app_localizations.dart';
+import '../../state/app_state.dart';
 import '../profile/alarm.dart';
 import '../experimental/xp_features.dart'
     show SleepPlannerCard, XpScreen, loadSleepStress;
@@ -58,6 +60,8 @@ class SleepTab extends StatelessWidget {
         const _Winddown(),
         const SizedBox(height: S.x5),
         _Doors([
+          // The alarm buzzes the band; without one it has nothing to arm.
+          if (_hasBand(c))
           (
             LucideIcons.alarmClock,
             l?.settingsAlarmRowTitle ?? 'Alarm',
@@ -195,5 +199,15 @@ class _Winddown extends StatelessWidget {
         ),
       ]),
     );
+  }
+}
+
+/// A band is paired, or there is no AppState above (gallery, goldens: as
+/// before). Selected, so pairing or forgetting a band redraws the tab.
+bool _hasBand(BuildContext c) {
+  try {
+    return c.select<AppState, bool>((a) => a.isPaired);
+  } catch (_) {
+    return true;
   }
 }

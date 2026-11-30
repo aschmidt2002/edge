@@ -63,6 +63,10 @@ Future<void> _pump(WidgetTester t, SleepData d, {double scale = 1}) async {
   await t.pumpAndSettle();
 }
 
+Finder _rangeText(String plain) => find.byWidgetPredicate((w) =>
+    w is Text &&
+    (w.data ?? '').replaceAll('\u2060', '').replaceAll('\u00A0', ' ') == plain);
+
 void main() {
   testWidgets('a measure inside the middle half of your nights is typical',
       (t) async {
@@ -164,7 +168,7 @@ void main() {
       // showed a count is the contradiction this item exists to remove. Range
       // totals are too wide to sit beside the lanes on a 390pt phone without
       // starving the plot, so the hypnogram leaves them to the table.
-      expect(find.text('20m–2h 20m'), findsNWidgets(2));
+      expect(_rangeText('20m–2h 20m'), findsNWidgets(2));
       // And the share column is gone with the count it was computed from.
       for (final share in const ['52%', '17%', '19%', '13%']) {
         expect(find.text(share), findsNothing);
@@ -198,7 +202,7 @@ void main() {
               tstHistory: _flat(20, 420)));
       // Same 80 minutes, half-width 0.45x = 36m. Narrower than the 60m above,
       // from the night's own confidence rather than one published figure.
-      expect(find.text('44m–1h 56m'), findsNWidgets(2));
+      expect(_rangeText('44m–1h 56m'), findsNWidgets(2));
     });
 
     testWidgets('the deep comparison stops asserting a difference', (t) async {
@@ -364,6 +368,60 @@ void main() {
     await _pump(t, SleepData(day: '2026-05-20', night: _night()));
     expect(find.textContaining('watched'), findsNothing);
     expect(find.textContaining('asleep'), findsOneWidget);
+  });
+
+  Map<String, dynamic> withPeriods(int mainMin, List<int> others, int total) =>
+      {
+        ..._night(),
+        'total_asleep_min': total,
+        'periods': [
+          {'is_main': true, 'duration_min': mainMin},
+          for (final o in others) {'is_main': false, 'duration_min': o},
+        ],
+      };
+
+  testWidgets('a second sleep the same day is added under the total, once',
+      (t) async {
+    // 443 min main + 240 min second sleep = 683 min (11h 23m) in all.
+    await _pump(
+      t,
+      SleepData(day: '2026-05-20', night: withPeriods(443, [240], 683)),
+    );
+    expect(find.textContaining('Plus 4h'), findsOneWidget);
+    expect(find.textContaining('11h 23m in all'), findsOneWidget);
+  });
+
+  testWidgets('other sleep comes from the periods, so a clamped main does not '
+      'hide it', (t) async {
+    // The headline duration (600) is bigger than the bounded main period (480):
+    // total - duration_min would read 0 and drop the line.
+    await _pump(
+      t,
+      SleepData(
+        day: '2026-05-20',
+        night: {...withPeriods(480, [120], 600), 'duration_min': 600},
+      ),
+    );
+    expect(find.textContaining('Plus 2h'), findsOneWidget);
+  });
+
+  testWidgets('no line without a total, without periods, or for a few minutes '
+      'of nap', (t) async {
+    await _pump(t, SleepData(day: '2026-05-20', night: _night()));
+    expect(find.textContaining('other sleep'), findsNothing);
+    await _pump(
+      t,
+      SleepData(day: '2026-05-20', night: withPeriods(443, [10], 453)),
+    );
+    expect(find.textContaining('other sleep'), findsNothing);
+    await _pump(
+      t,
+      SleepData(
+        day: '2026-05-20',
+        night: {...withPeriods(443, [240], 683)}..remove('total_asleep_min'),
+      ),
+    );
+    expect(find.textContaining('other sleep'), findsNothing);
   });
 
   // ── SLP-02 · settling time, forced windows only ───────────────────────────

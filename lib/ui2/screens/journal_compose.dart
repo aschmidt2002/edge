@@ -16,6 +16,7 @@ import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:provider/provider.dart';
 
+import '../../ai/briefing.dart' show BriefingStore;
 import '../../ai/journal_ai.dart';
 import '../../coach/coach_config.dart';
 import '../../compute/inputs/measurement_inputs.dart' show weighingChain, weighings;
@@ -167,7 +168,15 @@ class _JournalComposeState extends State<JournalCompose> {
         return;
       }
       if (!mounted) return;
-      await _load();
+      // Refresh the field list only. A full _load() replaced the unsaved
+      // ratings, tags and note with what was on disk.
+      List<JournalFieldSpec> specs;
+      try {
+        specs = await repo.getJournalFields();
+      } catch (_) {
+        specs = [..._specs, spec];
+      }
+      if (mounted) setState(() => _specs = specs);
     } finally {
       // Every exit, or one failed save disables the button for the session.
       if (mounted) setState(() => _addingField = false);
@@ -229,7 +238,8 @@ class _JournalComposeState extends State<JournalCompose> {
   }
 
   Future<void> _save() async {
-    final repo = context.read<AppState>().repo;
+    final app = context.read<AppState>();
+    final repo = app.repo;
     if (repo == null) return;
     setState(() => _saving = true);
     try {
@@ -249,10 +259,11 @@ class _JournalComposeState extends State<JournalCompose> {
       );
       return;
     }
-    if (!mounted) return;
     // Today's "How was today?" is already armed; a rated day moves it to
-    // tomorrow, and only a re-arm does that.
-    unawaited(context.read<AppState>().refreshAiReminders());
+    // tomorrow, and only a re-arm does that. Before the mounted check: leaving
+    // the screen mid-save must not leave the stale nudge armed.
+    unawaited(app.refreshAiReminders());
+    if (!mounted) return;
     Navigator.of(context).pop(true);
   }
 
@@ -282,6 +293,7 @@ class _JournalComposeState extends State<JournalCompose> {
       ..removeAll(_loadedTags.difference(_tags))
       ..addAll(_tags);
     await repo.postJournal(_date, tags.toList(), _note.text.trim());
+    BriefingStore.markJournalDone(_date);
   }
 
   @override
@@ -1188,7 +1200,11 @@ class _JournalAiSheetState extends State<_JournalAiSheet> {
       final turn = await _engine.send(text);
       if (!mounted) return;
       setState(() {
-        _turns.add((fromUser: false, text: turn.reply));
+        if (turn.reply.isEmpty) {
+          _error = 'the assistant sent no reply';
+        } else {
+          _turns.add((fromUser: false, text: turn.reply));
+        }
         _last = turn;
         _busy = false;
       });
