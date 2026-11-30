@@ -74,6 +74,7 @@ object NativeChannels {
         // Dart call, which only happens when the user has phone steps switched on.
         PhoneStepCounter.register(engine, app)
         ScreenTimeBridge.register(engine, app) // Edge+
+        FocusBridge.register(engine, app) // Edge+
 
         MethodChannel(engine.dartExecutor.binaryMessenger, EDGE_TRACKING_CHANNEL)
             .setMethodCallHandler { call, result ->

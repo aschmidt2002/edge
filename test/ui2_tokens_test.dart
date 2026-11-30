@@ -90,7 +90,10 @@ final _rules = <_Rule>[
     'Pressable is the only gesture primitive and Scrubber the only drag — they '
         'are what apply the 44 pt minimum and the slider semantics, so a call '
         'site that bypasses them is a call site that opts out of them.',
-    allow: {_gestureFile, 'lib/ui2/guides/live_guide_overlay.dart', 'lib/ui2/skeleton/skeleton.dart'},
+    // Edge+: Deep Focus's hold-to-end button needs press and release, which
+    // Pressable has no form for; it carries its own Semantics and 52 pt height.
+    allow: {_gestureFile, 'lib/ui2/guides/live_guide_overlay.dart', 'lib/ui2/skeleton/skeleton.dart',
+        'lib/ui2/screens/focus_screen.dart'},
   ),
 ];
 
@@ -217,6 +220,8 @@ const _notComponents = {
   // player, Prefs or AppState's last breathing session.
   'WinddownScreen', 'EpisodesScreen', 'PlayerCard', 'WinddownChangeCard',
   'WinddownRanking',
+  // Edge+ Deep Focus: a Scaffold route that owns the focus session.
+  'FocusScreen',
   // Edge+ recovery card and health report button: the card reads the day on
   // build, the button opens a sheet that reads it; the ring itself is in.
   'RecoveryCard', 'HealthReportButton',

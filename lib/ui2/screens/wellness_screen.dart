@@ -30,7 +30,9 @@ import '../../l10n/app_localizations.dart';
 import '../../models/metric.dart' show whyFromNote;
 import '../../state/app_state.dart';
 import '../ui2.dart';
+import '../../focus/focus_session.dart';
 import 'driver_breakdown.dart';
+import 'focus_screen.dart';
 import 'cycle_screen.dart';
 import 'home_screen.dart'
     show
@@ -350,6 +352,30 @@ class _WellnessScreenState extends State<WellnessScreen> with RevisionReload {
         MoodPicker(
           value: _todayFields['mood']?.value.round(),
           onChanged: (v) => _setField('mood', v?.toDouble()),
+        ),
+        const SizedBox(height: S.x4),
+        // Edge+: Deep Focus — timer, Do Not Disturb, pinned app, flow music.
+        ListenableBuilder(
+          listenable: FocusSession.instance,
+          builder: (c, _) {
+            final f = FocusSession.instance;
+            return ActionCard(
+              'Deep Focus',
+              f.active
+                  ? tr(c, 'Läuft noch ${f.left.inMinutes + 1} min',
+                      '${f.left.inMinutes + 1} min left')
+                  : tr(c, 'Timer, Nicht stören und Musik für den Flow',
+                      'Timer, Do Not Disturb and music for flow'),
+              f.active
+                  ? tr(c, 'Zurück', 'Back')
+                  : (l?.wellnessOpen ?? 'Open'),
+              LucideIcons.focus,
+              C.domMind,
+              onTap: () => Navigator.of(c).push(
+                MaterialPageRoute<void>(builder: (_) => const FocusScreen()),
+              ),
+            );
+          },
         ),
         const SizedBox(height: S.x4),
         ActionCard(

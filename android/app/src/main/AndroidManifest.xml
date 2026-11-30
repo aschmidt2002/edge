@@ -77,6 +77,9 @@
         tools:ignore="ProtectedPermissions" />
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES"
         tools:node="remove" />
+    <!-- Edge+: Deep Focus turns Do Not Disturb on and off (FocusBridge.kt). The
+         user grants it in Settings > Do Not Disturb access. -->
+    <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
     <!-- ── Health Connect (export to Google Health Connect) ──
          The `health` plugin treats a WRITE request as READ+WRITE (hasPermissions
          checks both), so the READ_* permissions MUST be declared too even though

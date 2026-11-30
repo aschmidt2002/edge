@@ -11,6 +11,7 @@
 
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:audio_service/audio_service.dart';
 import 'package:audio_session/audio_session.dart';
@@ -23,13 +24,20 @@ import 'podcasts.dart';
 
 /// What is loaded in the player.
 class NowPlaying {
-  const NowPlaying(this.id, this.title, this.subtitle, {this.sound});
+  const NowPlaying(this.id, this.title, this.subtitle,
+      {this.sound, this.live = false});
   final String id;
   final String title;
   final String subtitle;
 
   /// Set for a looping sleep sound, null for an episode.
   final SleepSound? sound;
+
+  /// A loop that is not a sleep sound, or a live radio stream (Deep Focus).
+  final bool live;
+
+  /// No place to remember and nothing to seek in.
+  bool get endless => sound != null || live;
 }
 
 class _Handler extends BaseAudioHandler with SeekHandler {
@@ -160,6 +168,26 @@ class SleepAudio extends ChangeNotifier {
     }, art: e.artwork ?? art);
   }
 
+  /// A looping file made on the phone that is not a sleep sound.
+  Future<void> playLoop(
+      String id, String title, String subtitle, Future<File> Function() file) async {
+    if (now?.id == id) return toggle();
+    await _load(NowPlaying(id, title, subtitle, live: true), (p) async {
+      final f = await file();
+      await p.setLoopMode(LoopMode.one);
+      return p.setFilePath(f.path);
+    });
+  }
+
+  /// A live internet radio stream.
+  Future<void> playStream(String url, String title, String subtitle) async {
+    if (now?.id == url) return toggle();
+    await _load(NowPlaying(url, title, subtitle, live: true), (p) async {
+      await p.setLoopMode(LoopMode.off);
+      return p.setUrl(url);
+    });
+  }
+
   Future<void> _load(NowPlaying item,
       Future<Duration?> Function(AudioPlayer) open, {String? art}) async {
     _savePosition();
@@ -176,7 +204,7 @@ class SleepAudio extends ChangeNotifier {
         id: item.id,
         title: item.title,
         album: item.subtitle,
-        duration: item.sound == null ? d : null,
+        duration: item.endless ? null : d,
         artUri: art == null ? null : Uri.tryParse(art),
       ));
       unawaited(h.play());
@@ -206,7 +234,7 @@ class SleepAudio extends ChangeNotifier {
 
   Future<void> skip(Duration by) async {
     final p = _h?.player;
-    if (p == null || now?.sound != null) return;
+    if (p == null || now?.endless != false) return;
     var to = p.position + by;
     if (to < Duration.zero) to = Duration.zero;
     await p.seek(to);
@@ -271,7 +299,7 @@ class SleepAudio extends ChangeNotifier {
   void _savePosition() {
     final h = _h;
     final item = now;
-    if (h == null || item == null || item.sound != null) return;
+    if (h == null || item == null || item.endless) return;
     final at = h.player.position;
     unawaited(_writePosition(item.id, at));
   }

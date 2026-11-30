@@ -118,6 +118,9 @@ const Map<String, String> kPrefTypes = {
   'edge_plus_winddown_log': 'string', // Edge+: breathing before/after
   'edge_plus_sleep_audio_shows': 'string', // Edge+: saved podcasts
   'edge_plus_sleep_audio_positions': 'string', // Edge+: where episodes stopped
+  'edge_plus_focus_minutes': 'int', // Edge+: Deep Focus length
+  'edge_plus_focus_music': 'string', // Edge+: Deep Focus track
+  'edge_plus_focus_pin': 'bool', // Edge+: Deep Focus pins the app
   'activity.goals': 'string', // Edge+: activity progress goals
   'plus.fast_start': 'int', // Edge+: fasting timer start
   'plus.fast_goal_h': 'int', // Edge+: fasting goal in hours

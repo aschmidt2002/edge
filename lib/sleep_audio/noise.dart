@@ -100,6 +100,12 @@ Uint8List sleepSoundWav(SleepSound kind, {int seconds = _seconds}) {
       s[i] = raw[i];
     }
   }
+  return pcm16Wav(s, _rate);
+}
+
+/// [s] as a 16-bit mono WAV at [rate], scaled so its peak sits at 0.6.
+Uint8List pcm16Wav(Float64List s, int rate) {
+  final n = s.length;
   var peak = 1e-9;
   for (final v in s) {
     peak = math.max(peak, v.abs());
@@ -119,8 +125,8 @@ Uint8List sleepSoundWav(SleepSound kind, {int seconds = _seconds}) {
   data.setUint32(16, 16, Endian.little);
   data.setUint16(20, 1, Endian.little); // PCM
   data.setUint16(22, 1, Endian.little); // mono
-  data.setUint32(24, _rate, Endian.little);
-  data.setUint32(28, _rate * 2, Endian.little);
+  data.setUint32(24, rate, Endian.little);
+  data.setUint32(28, rate * 2, Endian.little);
   data.setUint16(32, 2, Endian.little);
   data.setUint16(34, 16, Endian.little);
   str(36, 'data');
@@ -133,12 +139,17 @@ Uint8List sleepSoundWav(SleepSound kind, {int seconds = _seconds}) {
 }
 
 /// The file for [kind], made on first use (off the UI isolate).
-Future<File> sleepSoundFile(SleepSound kind) async {
+Future<File> sleepSoundFile(SleepSound kind) =>
+    cachedWav('${kind.name}_v1', () => sleepSoundWav(kind));
+
+/// A WAV in app storage named [name], made by [make] in an isolate the first
+/// time and kept from then on.
+Future<File> cachedWav(String name, Uint8List Function() make) async {
   final dir = Directory('${(await getApplicationSupportDirectory()).path}/sleep_sounds');
-  final f = File('${dir.path}/${kind.name}_v1.wav');
+  final f = File('${dir.path}/$name.wav');
   if (await f.exists()) return f;
   await dir.create(recursive: true);
-  final bytes = await Isolate.run(() => sleepSoundWav(kind));
+  final bytes = await Isolate.run(make);
   final tmp = File('${f.path}.part');
   await tmp.writeAsBytes(bytes, flush: true);
   return tmp.rename(f.path);
