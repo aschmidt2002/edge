@@ -1,6 +1,7 @@
 // Edge+: the falling-asleep pieces — before/after ranking, the podcast feed
 // parsing and the generated sleep sounds.
 
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -89,6 +90,44 @@ void main() {
       expect(eps.first.published, DateTime(2024, 11, 5));
       expect(eps.first.artwork, 'https://example.org/show.jpg');
       expect(eps.last.duration, const Duration(minutes: 10));
+    });
+
+    test('LibriVox: books with a feed, authors and language', () {
+      final b = parseLibrivox('{"books":[{"id":"1","title":"Der Hund der '
+          'Baskervilles","language":"German","url_rss":"http://librivox.org/rss/1",'
+          '"authors":[{"first_name":"Arthur Conan","last_name":"Doyle"}]},'
+          '{"id":"2","title":"Kein Feed","url_rss":""}]}');
+      expect(b, hasLength(1));
+      expect(b.single.title, 'Der Hund der Baskervilles');
+      expect(b.single.author, 'Arthur Conan Doyle · Deutsch');
+      expect(b.single.feedUrl, 'https://librivox.org/rss/1');
+      expect(parseLibrivox('{"error":"Audiobooks could not be found"}'), isEmpty);
+    });
+
+    test('a favourite keeps its kind; old entries read as feeds', () {
+      const link = PodcastShow(
+          title: 'HP', author: 'Spotify', feedUrl: 'https://x', kind: ShowKind.link);
+      expect(PodcastShow.fromJson(link.toJson())!.kind, ShowKind.link);
+      expect(PodcastShow.fromJson({'t': 'a', 'f': 'https://f'})!.kind, ShowKind.feed);
+      expect(kDefaultFavourites.map((s) => s.kind), everyElement(ShowKind.link));
+    });
+
+    test('external searches are encoded', () {
+      expect(externalSearch(ExternalApp.spotify, 'Harry Potter').toString(),
+          'https://open.spotify.com/search/Harry%20Potter');
+      expect(externalSearch(ExternalApp.youtube, 'Sherlock Hörspiel')
+          .queryParameters['search_query'], 'Sherlock Hörspiel');
+    });
+
+    test('folder: audio files only, in chapter order', () {
+      final d = Directory.systemTemp.createTempSync('hb');
+      addTearDown(() => d.deleteSync(recursive: true));
+      for (final n in ['Kapitel 10.mp3', 'Kapitel 2.m4b', 'cover.jpg', 'Kapitel 1.MP3']) {
+        File('${d.path}/$n').writeAsStringSync('x');
+      }
+      final eps = folderEpisodes(d.path);
+      expect(eps.map((e) => e.title), ['Kapitel 1', 'Kapitel 2', 'Kapitel 10']);
+      expect(eps.first.url, startsWith('file://'));
     });
 
     test('duration forms', () {

@@ -319,12 +319,25 @@ class SleepAudio extends ChangeNotifier {
   // ── remembered shows ──────────────────────────────────────────────────────
 
   static const _showsKey = 'edge_plus_sleep_audio_shows';
+  static const _seededKey = 'edge_plus_sleep_audio_seeded';
 
+  /// The favourites. The first read adds [kDefaultFavourites] once; removed
+  /// ones stay removed.
   Future<List<PodcastShow>> savedShows() async {
     try {
-      final j = jsonDecode(
-          (await SharedPreferences.getInstance()).getString(_showsKey) ?? '[]');
-      return [if (j is List) for (final s in j) ?PodcastShow.fromJson(s)];
+      final prefs = await SharedPreferences.getInstance();
+      final j = jsonDecode(prefs.getString(_showsKey) ?? '[]');
+      final shows = [if (j is List) for (final s in j) ?PodcastShow.fromJson(s)];
+      if (prefs.getBool(_seededKey) == true) return shows;
+      final seeded = [
+        ...kDefaultFavourites
+            .where((d) => !shows.any((s) => s.feedUrl == d.feedUrl)),
+        ...shows,
+      ];
+      await prefs.setString(
+          _showsKey, jsonEncode([for (final s in seeded) s.toJson()]));
+      await prefs.setBool(_seededKey, true);
+      return seeded;
     } catch (_) {
       return const [];
     }

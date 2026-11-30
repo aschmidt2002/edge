@@ -1,13 +1,17 @@
 // Edge+: Schlaf → Einschlafen → Klänge & Geschichten.
 //
-// Sleep sounds made on the phone, and stories / radio plays from free podcast
-// feeds. Everything plays on with the phone locked (lib/sleep_audio). Kept to
-// one screen and one player: pick, set a timer, put the phone away.
+// Sleep sounds made on the phone, stories / radio plays from free podcast
+// feeds, LibriVox audiobooks, the person's own audiobook files, and links into
+// Spotify / YouTube / Audible for what only plays there. Everything played
+// here plays on with the phone locked (lib/sleep_audio). Kept to one screen
+// and one player: pick, set a timer, put the phone away.
 
 import 'dart:async';
 
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../../sleep_audio/noise.dart';
 import '../../sleep_audio/podcasts.dart';
@@ -31,6 +35,28 @@ IconData _soundIcon(SleepSound s) => switch (s) {
   SleepSound.white => LucideIcons.wind,
 };
 
+/// Equal tiles, [cols] to a row, each row as tall as its tallest tile, so no
+/// button is bigger than its neighbour.
+Widget equalGrid(List<Widget> tiles, {int cols = 2}) => Column(children: [
+  for (var r = 0; r < tiles.length; r += cols) ...[
+    if (r > 0) const SizedBox(height: S.x2),
+    IntrinsicHeight(
+      child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        for (var i = r; i < r + cols; i++) ...[
+          if (i > r) const SizedBox(width: S.x2),
+          Expanded(child: i < tiles.length ? tiles[i] : const SizedBox()),
+        ],
+      ]),
+    ),
+  ],
+]);
+
+Future<void> _openExternal(Uri u) async {
+  try {
+    await launchUrl(u, mode: LaunchMode.externalApplication);
+  } catch (_) {}
+}
+
 class WinddownScreen extends StatefulWidget {
   const WinddownScreen({super.key});
 
@@ -42,8 +68,11 @@ class _WinddownScreenState extends State<WinddownScreen> {
   final _q = TextEditingController();
   List<PodcastShow> _saved = const [];
   List<PodcastShow>? _results;
+  List<PodcastShow> _books = const [];
   String? _shelf;
+  String _term = '';
   bool _searching = false;
+  bool _importing = false;
 
   @override
   void initState() {
@@ -61,21 +90,193 @@ class _WinddownScreenState extends State<WinddownScreen> {
 
   Future<void> _reloadSaved() async {
     final s = await SleepAudio.instance.savedShows();
-    if (mounted && s.length != _saved.length) setState(() => _saved = s);
+    if (mounted) setState(() => _saved = s);
   }
 
+  /// Audiobooks and podcasts at once, so a search is not only podcasts.
   Future<void> _search(String term, {String? shelf}) async {
-    if (term.trim().isEmpty) return;
+    final t = term.trim();
+    if (t.isEmpty) return;
     setState(() {
       _searching = true;
       _shelf = shelf;
+      _term = t;
     });
-    final r = await searchPodcasts(term.trim());
+    final r = await Future.wait([searchAudiobooks(t), searchPodcasts(t)]);
     if (!mounted) return;
     setState(() {
       _searching = false;
-      _results = r;
+      _books = r[0];
+      _results = r[1];
     });
+  }
+
+  Future<void> _remove(PodcastShow s) async {
+    final imported = s.kind == ShowKind.dir;
+    final ok = await confirmRemove(
+      context,
+      title: tr(context, '„${s.title}“ entfernen?', 'Remove "${s.title}"?'),
+      body: imported
+          ? tr(context,
+              'Die importierten Dateien werden vom Handy gelöscht.',
+              'The imported files are deleted from the phone.')
+          : tr(context, 'Du kannst es jederzeit wieder hinzufügen.',
+              'You can add it again at any time.'),
+      remove: tr(context, 'Entfernen', 'Remove'),
+      keep: tr(context, 'Behalten', 'Keep it'),
+    );
+    if (!ok) return;
+    await SleepAudio.instance.setSaved(s, false);
+    if (imported) await deleteImported(s.feedUrl);
+  }
+
+  Future<void> _add() async {
+    final what = await _sheet<String>(context, (s) => [
+      Text(tr(s, 'Zu Favoriten hinzufügen', 'Add to favourites'),
+          style: F.head.copyWith(color: P.of(s).ink)),
+      const SizedBox(height: S.x2),
+      Text(
+        tr(
+          s,
+          'Podcasts und LibriVox-Hörbücher merkst du dir mit dem Lesezeichen '
+              'oben rechts in ihrer Folgenliste.',
+          'Save podcasts and LibriVox audiobooks with the bookmark at the top '
+              'of their episode list.',
+        ),
+        style: F.cap.copyWith(color: P.of(s).ink2, height: 1.5),
+      ),
+      const SizedBox(height: S.x5),
+      BigButton(
+        tr(s, 'Eigene Hörbuch-Dateien importieren', 'Import your own audiobook files'),
+        icon: LucideIcons.upload,
+        color: C.domMind,
+        onTap: () => Navigator.of(s).pop('files'),
+      ),
+      const SizedBox(height: S.x3),
+      BigButton(
+        tr(s, 'Link (Spotify, YouTube, Audible …)', 'Link (Spotify, YouTube, Audible …)'),
+        icon: LucideIcons.externalLink,
+        color: C.domMind,
+        soft: true,
+        onTap: () => Navigator.of(s).pop('link'),
+      ),
+    ]);
+    if (!mounted) return;
+    if (what == 'files') await _importFiles();
+    if (what == 'link') await _addLink();
+  }
+
+  Future<void> _importFiles() async {
+    FilePickerResult? picked;
+    try {
+      picked = await FilePicker.platform.pickFiles(
+        type: FileType.audio,
+        allowMultiple: true,
+        onFileLoading: (st) {
+          if (mounted) setState(() => _importing = st == FilePickerStatus.picking);
+        },
+      );
+    } catch (_) {
+      picked = null;
+    }
+    if (mounted) setState(() => _importing = false);
+    final paths = [
+      for (final f in picked?.files ?? const <PlatformFile>[]) ?f.path,
+    ];
+    if (paths.isEmpty || !mounted) return;
+    final name = await _askText(
+      tr(context, 'Wie heißt das Hörbuch?', 'What is the audiobook called?'),
+      [tr(context, 'Name', 'Name')],
+      initial: [picked!.files.first.name.replaceFirst(RegExp(r'\.[^.]+$'), '')],
+    );
+    if (name == null || !mounted) return;
+    setState(() => _importing = true);
+    final title =
+        name[0].trim().isEmpty ? tr(context, 'Hörbuch', 'Audiobook') : name[0].trim();
+    final sub = tr(context, '${paths.length} Dateien auf dem Handy',
+        '${paths.length} files on the phone');
+    try {
+      final dir = await importAudiobook(name[0], paths);
+      await SleepAudio.instance.setSaved(
+        PodcastShow(
+          title: title,
+          author: sub,
+          feedUrl: dir,
+          kind: ShowKind.dir,
+        ),
+        true,
+      );
+    } catch (_) {
+      // The picker's cache copies stay where they were; nothing is lost.
+    } finally {
+      if (mounted) setState(() => _importing = false);
+    }
+  }
+
+  Future<void> _addLink() async {
+    final v = await _askText(
+      tr(context, 'Link hinzufügen', 'Add a link'),
+      [
+        tr(context, 'Name, z. B. Harry Potter 2', 'Name, e.g. Harry Potter 2'),
+        tr(context, 'Link aus „Teilen“ in Spotify, YouTube …',
+            'Link from Share in Spotify, YouTube …'),
+      ],
+    );
+    if (v == null) return;
+    final url = Uri.tryParse(v[1].trim());
+    if (url == null || !(url.isScheme('https') || url.isScheme('http'))) return;
+    await SleepAudio.instance.setSaved(
+      PodcastShow(
+        title: v[0].trim().isEmpty ? url.host : v[0].trim(),
+        author: url.host.replaceFirst(RegExp(r'^(www|open|m)\.'), ''),
+        feedUrl: url.toString(),
+        kind: ShowKind.link,
+      ),
+      true,
+    );
+  }
+
+  /// One text field per label; null when cancelled.
+  Future<List<String>?> _askText(String title, List<String> labels,
+      {List<String>? initial}) async {
+    final ctrls = [
+      for (var i = 0; i < labels.length; i++)
+        TextEditingController(text: initial != null && i < initial.length ? initial[i] : ''),
+    ];
+    final ok = await _sheet<bool>(context, (s) {
+      final p = P.of(s);
+      return [
+        Text(title, style: F.head.copyWith(color: p.ink)),
+        for (var i = 0; i < labels.length; i++) ...[
+          const SizedBox(height: S.x3),
+          Container(
+            constraints: const BoxConstraints(minHeight: S.tap),
+            padding: const EdgeInsets.symmetric(horizontal: S.x4),
+            alignment: Alignment.centerLeft,
+            decoration: BoxDecoration(color: p.card2, borderRadius: R.rMd),
+            child: TextField(
+              controller: ctrls[i],
+              autofocus: i == 0,
+              style: F.body.copyWith(color: p.ink),
+              decoration: InputDecoration(
+                border: InputBorder.none,
+                isDense: true,
+                hintText: labels[i],
+                hintStyle: F.body.copyWith(color: p.ink3),
+              ),
+            ),
+          ),
+        ],
+        const SizedBox(height: S.x5),
+        BigButton(tr(s, 'Hinzufügen', 'Add'),
+            color: C.domMind, onTap: () => Navigator.of(s).pop(true)),
+      ];
+    });
+    final out = [for (final c in ctrls) c.text];
+    for (final c in ctrls) {
+      c.dispose();
+    }
+    return ok == true ? out : null;
   }
 
   @override
@@ -100,13 +301,42 @@ class _WinddownScreenState extends State<WinddownScreen> {
                 style: F.cap.copyWith(color: p.on(C.red)),
               ),
             ),
+          Section(
+            tr(c, 'Favoriten', 'Favourites'),
+            action: tr(c, '+ Hinzufügen', '+ Add'),
+            onAction: _importing ? null : _add,
+            Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              if (_importing)
+                Padding(
+                  padding: const EdgeInsets.only(top: S.x2),
+                  child: Row(children: [
+                    const SizedBox.square(
+                        dimension: 16,
+                        child: CircularProgressIndicator(strokeWidth: 2)),
+                    const SizedBox(width: S.x2),
+                    Text(tr(c, 'Hörbuch wird importiert …', 'Importing audiobook …'),
+                        style: F.cap.copyWith(color: p.ink2)),
+                  ]),
+                ),
+              if (_saved.isEmpty)
+                Text(
+                  tr(c, 'Noch nichts gemerkt. Über „Hinzufügen“ oder das '
+                      'Lesezeichen in einer Folgenliste.',
+                      'Nothing saved yet. Use Add or the bookmark in an '
+                      'episode list.'),
+                  style: F.cap.copyWith(color: p.ink3, height: 1.5),
+                ),
+              for (final s in _saved) _ShowRow(s, onRemove: () => _remove(s)),
+            ]),
+          ),
           Section(tr(c, 'Klänge', 'Sounds'), _sounds(c, audio)),
           Section(
-            tr(c, 'Geschichten & Hörspiele', 'Stories & radio plays'),
+            tr(c, 'Hörbücher, Hörspiele & Podcasts',
+                'Audiobooks, radio plays & podcasts'),
             Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
               _searchBox(c, p),
               const SizedBox(height: S.x3),
-              Wrap(spacing: S.x2, runSpacing: S.x2, children: [
+              equalGrid([
                 for (final s in kPodcastShelves)
                   _Chip(
                     tr(c, s.de, s.en),
@@ -117,6 +347,20 @@ class _WinddownScreenState extends State<WinddownScreen> {
                     },
                   ),
               ]),
+              const SizedBox(height: S.x3),
+              Text(tr(c, 'AUCH SUCHEN IN', 'ALSO SEARCH IN'),
+                  style: F.over.copyWith(color: p.ink3)),
+              const SizedBox(height: S.x2),
+              equalGrid(cols: 3, [
+                for (final a in ExternalApp.values)
+                  _Chip(
+                    externalAppName(a),
+                    icon: LucideIcons.externalLink,
+                    on: false,
+                    onTap: () => _openExternal(externalSearch(
+                        a, _q.text.trim().isNotEmpty ? _q.text.trim() : _term)),
+                  ),
+              ]),
               if (_searching)
                 const Padding(
                   padding: EdgeInsets.all(S.x5),
@@ -124,28 +368,37 @@ class _WinddownScreenState extends State<WinddownScreen> {
                 )
               else if (_results != null) ...[
                 const SizedBox(height: S.x3),
-                if (_results!.isEmpty)
+                if (_results!.isEmpty && _books.isEmpty)
                   Text(
                     tr(c, 'Nichts gefunden, oder keine Verbindung.',
                         'Nothing found, or no connection.'),
                     style: F.cap.copyWith(color: p.ink3),
                   ),
-                for (final s in _results!) _ShowRow(s),
-              ],
-              if (_saved.isNotEmpty) ...[
-                const SizedBox(height: S.x4),
-                Text(tr(c, 'GEMERKT', 'SAVED'),
-                    style: F.over.copyWith(color: p.ink3)),
-                for (final s in _saved) _ShowRow(s),
+                if (_books.isNotEmpty) ...[
+                  const SizedBox(height: S.x2),
+                  Text(tr(c, 'HÖRBÜCHER · LIBRIVOX', 'AUDIOBOOKS · LIBRIVOX'),
+                      style: F.over.copyWith(color: p.ink3)),
+                  for (final s in _books.take(10)) _ShowRow(s),
+                ],
+                if (_results!.isNotEmpty) ...[
+                  const SizedBox(height: S.x3),
+                  Text(tr(c, 'PODCASTS & HÖRSPIELE', 'PODCASTS & RADIO PLAYS'),
+                      style: F.over.copyWith(color: p.ink3)),
+                  for (final s in _results!) _ShowRow(s),
+                ],
               ],
               const SizedBox(height: S.x3),
               Text(
                 tr(
                   c,
-                  'Aus frei verfügbaren Podcast-Feeds, z. B. ARD-Hörspielen. '
-                      'Läuft auch bei gesperrtem Handy weiter.',
-                  'From freely available podcast feeds such as the ARD\'s '
-                      'radio plays. Keeps playing with the phone locked.',
+                  'Hier abgespielt wird aus freien Podcast-Feeds (z. B. '
+                      'ARD-Hörspiele), von LibriVox (gemeinfreie Hörbücher) '
+                      'und aus deinen eigenen Dateien, auch bei gesperrtem '
+                      'Handy. Spotify, YouTube und Audible öffnen ihre eigene App.',
+                  'Played here: free podcast feeds (such as the ARD\'s radio '
+                      'plays), LibriVox (public-domain audiobooks) and your own '
+                      'files, also with the phone locked. Spotify, YouTube and '
+                      'Audible open their own app.',
                 ),
                 style: F.over.copyWith(color: p.ink3, height: 1.5),
               ),
@@ -182,20 +435,7 @@ class _WinddownScreenState extends State<WinddownScreen> {
       );
     }
 
-    const all = SleepSound.values;
-    return Column(children: [
-      for (var r = 0; r < all.length; r += 3) ...[
-        if (r > 0) const SizedBox(height: S.x2),
-        IntrinsicHeight(
-          child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-            for (var i = r; i < r + 3; i++) ...[
-              if (i > r) const SizedBox(width: S.x2),
-              Expanded(child: i < all.length ? tile(all[i]) : const SizedBox()),
-            ],
-          ]),
-        ),
-      ],
-    ]);
+    return equalGrid(cols: 3, [for (final s in SleepSound.values) tile(s)]);
   }
 
   Widget _searchBox(BuildContext c, P p) => Container(
@@ -214,7 +454,8 @@ class _WinddownScreenState extends State<WinddownScreen> {
           decoration: InputDecoration(
             border: InputBorder.none,
             isDense: true,
-            hintText: tr(c, 'Podcast oder Hörspiel suchen', 'Search podcasts'),
+            hintText: tr(c, 'Hörbuch, Hörspiel oder Podcast',
+                'Audiobook, radio play or podcast'),
             hintStyle: F.body.copyWith(color: p.ink3),
           ),
         ),
@@ -223,45 +464,90 @@ class _WinddownScreenState extends State<WinddownScreen> {
   );
 }
 
+/// A button that fills its grid cell: placed through [equalGrid], every chip
+/// in a row has the same width and height.
 class _Chip extends StatelessWidget {
-  const _Chip(this.label, {required this.on, required this.onTap});
+  const _Chip(this.label, {required this.on, required this.onTap, this.icon});
   final String label;
   final bool on;
   final VoidCallback onTap;
+  final IconData? icon;
 
   @override
   Widget build(BuildContext c) {
     final p = P.of(c);
+    final ink = on ? p.inkOnFill : p.ink2;
     return Pressable(
       onTap: onTap,
       semanticLabel: label,
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: S.x3, vertical: S.x2),
+        constraints: const BoxConstraints(minHeight: 40),
+        padding: const EdgeInsets.symmetric(horizontal: S.x2, vertical: S.x2),
+        alignment: Alignment.center,
         decoration: BoxDecoration(
           color: on ? p.fill(C.domMind) : p.card2,
           borderRadius: R.rMd,
         ),
-        child: Text(label,
-            style: F.cap.copyWith(color: on ? p.inkOnFill : p.ink2)),
+        child: FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Row(mainAxisSize: MainAxisSize.min, children: [
+            if (icon != null) ...[
+              Icon(icon, size: 14, color: ink),
+              const SizedBox(width: S.x1),
+            ],
+            Text(label,
+                maxLines: 1,
+                textAlign: TextAlign.center,
+                style: F.cap.copyWith(color: ink)),
+          ]),
+        ),
       ),
     );
   }
 }
 
+Future<T?> _sheet<T>(BuildContext c, List<Widget> Function(BuildContext) body) =>
+    showModalBottomSheet<T>(
+      context: c,
+      isScrollControlled: true,
+      sheetAnimationStyle: sheetMotion(c),
+      backgroundColor: P.of(c).card,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(R.xxl)),
+      ),
+      builder: (s) => SafeArea(
+        child: Padding(
+          padding: EdgeInsets.fromLTRB(
+              S.x5, S.x5, S.x5, S.x5 + MediaQuery.viewInsetsOf(s).bottom),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: body(s),
+          ),
+        ),
+      ),
+    );
+
 class _ShowRow extends StatelessWidget {
-  const _ShowRow(this.show);
+  const _ShowRow(this.show, {this.onRemove});
   final PodcastShow show;
+
+  /// Set for a favourite: an × to take it off the list.
+  final VoidCallback? onRemove;
 
   @override
   Widget build(BuildContext c) {
     final p = P.of(c);
+    final link = show.kind == ShowKind.link;
     return Padding(
       padding: const EdgeInsets.only(top: S.x2),
       child: Surface(
-        onTap: () => Navigator.of(c).push(MaterialPageRoute<void>(
-            builder: (_) => EpisodesScreen(show))),
+        onTap: () => link
+            ? _openExternal(Uri.parse(show.feedUrl))
+            : Navigator.of(c).push(MaterialPageRoute<void>(
+                builder: (_) => EpisodesScreen(show))),
         child: Row(children: [
-          if (show.artwork != null) ...[
+          if (show.artwork != null)
             ClipRRect(
               borderRadius: R.rMd,
               child: Image.network(show.artwork!,
@@ -269,9 +555,23 @@ class _ShowRow extends StatelessWidget {
                   height: 40,
                   fit: BoxFit.cover,
                   errorBuilder: (_, _, _) => const SizedBox(width: 40)),
+            )
+          else
+            Container(
+              width: 40,
+              height: 40,
+              decoration: BoxDecoration(color: p.wash(C.domMind), borderRadius: R.rMd),
+              child: Icon(
+                switch (show.kind) {
+                  ShowKind.link => LucideIcons.externalLink,
+                  ShowKind.dir => LucideIcons.folder,
+                  ShowKind.feed => LucideIcons.headphones,
+                },
+                size: 18,
+                color: p.on(C.domMind),
+              ),
             ),
-            const SizedBox(width: S.x3),
-          ],
+          const SizedBox(width: S.x3),
           Expanded(
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               Text(show.title,
@@ -285,7 +585,18 @@ class _ShowRow extends StatelessWidget {
                     style: F.cap.copyWith(color: p.ink3)),
             ]),
           ),
-          Icon(LucideIcons.chevronRight, size: 18, color: p.ink3),
+          if (onRemove != null)
+            Pressable(
+              onTap: onRemove,
+              semanticLabel: tr(c, 'Aus Favoriten entfernen', 'Remove from favourites'),
+              child: SizedBox.square(
+                dimension: S.tap,
+                child: Icon(LucideIcons.x, size: 18, color: p.ink3),
+              ),
+            )
+          else
+            Icon(link ? LucideIcons.externalLink : LucideIcons.chevronRight,
+                size: 18, color: p.ink3),
         ]),
       ),
     );
@@ -317,7 +628,7 @@ class _EpisodesScreenState extends State<EpisodesScreen> {
     final saved = await SleepAudio.instance.savedShows();
     _saved = saved.any((s) => s.feedUrl == widget.show.feedUrl);
     try {
-      final e = await loadEpisodes(widget.show.feedUrl);
+      final e = await episodesOf(widget.show);
       if (mounted) setState(() => _eps = e);
     } catch (_) {
       if (mounted) setState(() => _failed = true);
@@ -339,7 +650,7 @@ class _EpisodesScreenState extends State<EpisodesScreen> {
             setState(() => _saved = !_saved);
             await audio.setSaved(widget.show, _saved);
           },
-          semanticLabel: tr(c, 'Merken', 'Save'),
+          semanticLabel: tr(c, 'Zu Favoriten', 'Add to favourites'),
           child: Icon(
             _saved ? LucideIcons.bookmarkCheck : LucideIcons.bookmark,
             size: 20,
@@ -498,7 +809,7 @@ class PlayerCard extends StatelessWidget {
           Icon(LucideIcons.timer, size: 16, color: p.ink3),
           const SizedBox(width: S.x2),
           Expanded(
-            child: Wrap(spacing: S.x2, runSpacing: S.x2, children: [
+            child: equalGrid(cols: _timers.length + 1, [
               _Chip(tr(c, 'Aus', 'Off'),
                   on: left == null, onTap: () => a.setTimer(null)),
               for (final m in _timers)

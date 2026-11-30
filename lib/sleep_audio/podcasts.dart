@@ -7,11 +7,25 @@
 // podcasts. Apple's podcast directory (the iTunes Search API, free, no key)
 // turns a name into the feed address, so nothing here hard-codes a URL that
 // can move.
+//
+// Audiobooks: LibriVox (public-domain books read by volunteers, free API, an
+// RSS feed per book) plays here like a podcast. Anything under copyright, such
+// as Rufus Beck's Harry Potter, is either opened in the app that sells or
+// streams it (Spotify, YouTube, Audible) or imported from files the person
+// owns into the app's own folder. Nothing here downloads from those services.
 
 import 'dart:convert';
+import 'dart:io';
 
+import 'package:collection/collection.dart' show compareNatural;
 import 'package:http/http.dart' as http;
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
 import 'package:xml/xml.dart';
+
+/// feed: an RSS feed (podcast or LibriVox book). dir: a folder of the
+/// person's own audio files. link: opens another app (Spotify, YouTube …).
+enum ShowKind { feed, dir, link }
 
 class PodcastShow {
   const PodcastShow({
@@ -19,14 +33,23 @@ class PodcastShow {
     required this.author,
     required this.feedUrl,
     this.artwork,
+    this.kind = ShowKind.feed,
   });
   final String title;
   final String author;
+
+  /// The feed URL, the folder path or the link, by [kind].
   final String feedUrl;
   final String? artwork;
+  final ShowKind kind;
 
-  Map<String, Object?> toJson() =>
-      {'t': title, 'a': author, 'f': feedUrl, 'i': artwork};
+  Map<String, Object?> toJson() => {
+    't': title,
+    'a': author,
+    'f': feedUrl,
+    'i': artwork,
+    if (kind != ShowKind.feed) 'k': kind.name,
+  };
 
   static PodcastShow? fromJson(Object? j) => j is Map && j['f'] is String
       ? PodcastShow(
@@ -34,9 +57,49 @@ class PodcastShow {
           author: (j['a'] as String?) ?? '',
           feedUrl: j['f'] as String,
           artwork: j['i'] as String?,
+          kind: ShowKind.values.asNameMap()[j['k']] ?? ShowKind.feed,
         )
       : null;
 }
+
+/// The other apps a search can be handed to.
+enum ExternalApp { spotify, youtube, audible }
+
+String externalAppName(ExternalApp a) => switch (a) {
+  ExternalApp.spotify => 'Spotify',
+  ExternalApp.youtube => 'YouTube',
+  ExternalApp.audible => 'Audible',
+};
+
+/// A search in that app. https links, so Android opens the installed app and
+/// falls back to the browser without it.
+Uri externalSearch(ExternalApp a, String q) => switch (a) {
+  ExternalApp.spotify =>
+    Uri.parse('https://open.spotify.com/search/${Uri.encodeComponent(q)}'),
+  ExternalApp.youtube =>
+    Uri.https('www.youtube.com', '/results', {'search_query': q}),
+  ExternalApp.audible =>
+    Uri.https('www.audible.de', '/search', {'keywords': q}),
+};
+
+/// The favourites a fresh install starts with; removable like any other.
+final kDefaultFavourites = <PodcastShow>[
+  PodcastShow(
+    title: 'Harry Potter, gelesen von Rufus Beck',
+    author: 'Spotify',
+    feedUrl: externalSearch(ExternalApp.spotify, 'Harry Potter Rufus Beck')
+        .toString(),
+    kind: ShowKind.link,
+  ),
+  PodcastShow(
+    title: 'Sherlock Holmes, Hörspiele von Maritim',
+    author: 'YouTube',
+    feedUrl: externalSearch(
+            ExternalApp.youtube, 'Maritim Sherlock Holmes Hörspiel')
+        .toString(),
+    kind: ShowKind.link,
+  ),
+];
 
 class PodcastEpisode {
   const PodcastEpisode({
@@ -101,6 +164,130 @@ List<PodcastShow> parseItunesSearch(String body) {
           artwork: (r['artworkUrl600'] ?? r['artworkUrl100']) as String?,
         ),
   ];
+}
+
+/// LibriVox books matching [term] by title, or by author's last name (the
+/// API's author field takes only that). German books first. Empty on any
+/// failure.
+Future<List<PodcastShow>> searchAudiobooks(String term,
+    {http.Client? client}) async {
+  Future<List<PodcastShow>> by(String field, String value) async {
+    final uri = Uri.https('librivox.org', '/api/feed/audiobooks/',
+        {field: value, 'format': 'json', 'limit': '25'});
+    try {
+      final res = await (client?.get(uri) ?? http.get(uri))
+          .timeout(const Duration(seconds: 15));
+      // No match is a 404 with an error body.
+      if (res.statusCode != 200) return const [];
+      return parseLibrivox(utf8.decode(res.bodyBytes));
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  final t = term.trim();
+  if (t.isEmpty) return const [];
+  final r = await Future.wait(
+      [by('title', t), by('author', t.split(RegExp(r'\s+')).last)]);
+  final seen = <String>{};
+  final all = [
+    for (final l in r)
+      for (final s in l)
+        if (seen.add(s.feedUrl)) s,
+  ];
+  bool de(PodcastShow s) => s.author.endsWith('· Deutsch');
+  return [...all.where(de), ...all.where((s) => !de(s))];
+}
+
+List<PodcastShow> parseLibrivox(String body) {
+  final j = jsonDecode(body);
+  final books = j is Map ? j['books'] : null;
+  if (books is! List) return const [];
+  return [
+    for (final b in books)
+      if (b is Map && b['url_rss'] is String && (b['url_rss'] as String).isNotEmpty)
+        PodcastShow(
+          title: (b['title'] ?? '').toString(),
+          author: [
+            [
+              if (b['authors'] case final List a)
+                for (final x in a)
+                  if (x is Map) '${x['first_name'] ?? ''} ${x['last_name'] ?? ''}'.trim(),
+            ].where((n) => n.isNotEmpty).join(', '),
+            switch (b['language']) {
+              'German' => 'Deutsch',
+              'English' => 'Englisch',
+              final String l => l,
+              _ => '',
+            },
+          ].where((x) => x.isNotEmpty).join(' · '),
+          feedUrl: (b['url_rss'] as String)
+              .replaceFirst(RegExp('^http://'), 'https://'),
+        ),
+  ];
+}
+
+/// A show's episodes: the feed's, or the audio files in the folder.
+Future<List<PodcastEpisode>> episodesOf(PodcastShow s, {http.Client? client}) =>
+    s.kind == ShowKind.dir
+        ? Future(() => folderEpisodes(s.feedUrl))
+        : loadEpisodes(s.feedUrl, client: client);
+
+const _audioExt = {
+  '.mp3', '.m4a', '.m4b', '.aac', '.ogg', '.opus', '.flac', '.wav',
+};
+
+/// The audio files under [dir], in reading order: "Kapitel 2" before
+/// "Kapitel 10".
+List<PodcastEpisode> folderEpisodes(String dir) {
+  final files = Directory(dir)
+      .listSync(recursive: true)
+      .whereType<File>()
+      .where((f) => _audioExt.contains(p.extension(f.path).toLowerCase()))
+      .toList()
+    ..sort((a, b) => compareNatural(
+        p.relative(a.path, from: dir).toLowerCase(),
+        p.relative(b.path, from: dir).toLowerCase()));
+  return [
+    for (final f in files)
+      PodcastEpisode(
+        title: p.basenameWithoutExtension(f.path),
+        url: Uri.file(f.path).toString(),
+      ),
+  ];
+}
+
+/// Where imported audiobooks live: the app's own documents, so no storage
+/// permission and nothing the system clears.
+Future<Directory> audiobookLibrary() async =>
+    Directory(p.join((await getApplicationDocumentsDirectory()).path, 'hoerbuecher'));
+
+/// Moves the picked files (file_picker's cache copies) into the library under
+/// [name] and returns the folder. The same name again adds to that folder.
+Future<String> importAudiobook(String name, List<String> paths) async {
+  var safe = name.replaceAll(RegExp(r'[^A-Za-z0-9äöüÄÖÜß ._-]'), '_').trim();
+  if (safe.isEmpty || safe.startsWith('.')) safe = 'Hörbuch';
+  final dir = Directory(p.join((await audiobookLibrary()).path, safe));
+  await dir.create(recursive: true);
+  for (final src in paths) {
+    final dst = p.join(dir.path, p.basename(src));
+    try {
+      await File(src).rename(dst);
+    } on FileSystemException {
+      await File(src).copy(dst);
+    }
+  }
+  return dir.path;
+}
+
+/// Deletes an imported folder. Only inside the library, never anything else.
+Future<void> deleteImported(String dir) async {
+  final lib = (await audiobookLibrary()).path;
+  if (p.isWithin(lib, dir)) {
+    try {
+      await Directory(dir).delete(recursive: true);
+    } catch (_) {}
+  }
 }
 
 /// The episodes in a show's feed, newest first as the feed lists them.
