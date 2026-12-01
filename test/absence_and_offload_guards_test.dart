@@ -190,6 +190,7 @@ Substrate _rrSub({
   Set<int> absent = const {},
   String? family = 'gen4',
   int hrBpm = 60,
+  double stillAz = 1.005,
 }) {
   final ts = <int>[], hr = <int>[];
   final ax = <double>[], ay = <double>[], az = <double>[];
@@ -209,7 +210,7 @@ Substrate _rrSub({
     } else {
       ax.add(0.0);
       ay.add(0.0);
-      az.add(1.005); // 0.005 g — still
+      az.add(stillAz); // still
     }
     // One beat per second, gently modulated so the estimator has something to
     // chew on. The gate runs BEFORE the estimator, so its result is irrelevant.
@@ -253,11 +254,99 @@ void _respGroups() {
       expect(DerivationEngine.debugRespGateRejects, greaterThan(0));
     });
 
+    test('a still wrist reading 1.03 g is still, not moving', () {
+      // |a| sits near 1.03 g on a real band; the gate must read movement,
+      // not the posture's offset from 1 g.
+      DerivationEngine.debugRespGateRejects = 0;
+      DerivationEngine.debugRespAttempts = 0;
+      final sub = _rrSub(n: 1800, stillAz: 1.03);
+      DerivationEngine.dayRespCurve(sub);
+      expect(DerivationEngine.debugRespAttempts, greaterThan(0));
+      expect(DerivationEngine.debugRespGateRejects, 0);
+      expect(DerivationEngine.daytimeHrv(sub, 0, 0)['n_buckets'],
+          greaterThan(0));
+    });
+
     test('absent accel is not stillness — it rejects like motion does', () {
       DerivationEngine.debugRespAttempts = 0;
       DerivationEngine.dayRespCurve(
         _rrSub(n: 1800, absent: {for (var i = 0; i < 1800; i++) i}),
       );
+      expect(DerivationEngine.debugRespAttempts, 0);
+    });
+
+    test('inside the sleep window a restless stretch is still attempted', () {
+      const t0 = 1780000000;
+      final sub = _rrSub(n: 3600, moving: {for (var i = 0; i < 3600; i += 4) i});
+      final spans = <double>[];
+      DerivationEngine.debugRespGateRejects = 0;
+      DerivationEngine.debugRespAttempts = 0;
+      DerivationEngine.debugRespEstimator = (nn, nnt) {
+        spans.add(nnt.last - nnt.first);
+        return 15.0;
+      };
+      addTearDown(() => DerivationEngine.debugRespEstimator = null);
+
+      final out = DerivationEngine.dayRespCurve(sub,
+          sleepOnsetSec: t0 + 1800, sleepOffsetSec: t0 + 3600);
+
+      expect(DerivationEngine.debugRespGateRejects, greaterThan(0));
+      expect(out, isNotEmpty);
+      for (final p in out) {
+        expect(p['t']!, greaterThanOrEqualTo(t0 + 1800));
+      }
+      for (var k = 1; k < out.length; k++) {
+        expect(out[k]['t']! - out[k - 1]['t']!, greaterThanOrEqualTo(300));
+      }
+      expect(spans.length, out.length);
+      for (var k = 0; k < out.length; k++) {
+        expect(out[k]['t']! * 1000 - spans[k],
+            greaterThanOrEqualTo((t0 + 1800) * 1000 - 1000));
+      }
+      expect(spans.last, greaterThan(590000));
+    });
+
+    test('the sleep window ends at wake, exclusive', () {
+      const t0 = 1780000000;
+      final sub = _rrSub(n: 3600, moving: {for (var i = 0; i < 3600; i += 4) i});
+      DerivationEngine.debugRespEstimator = (nn, nnt) => 15.0;
+      addTearDown(() => DerivationEngine.debugRespEstimator = null);
+
+      final out = DerivationEngine.dayRespCurve(sub,
+          sleepOnsetSec: t0, sleepOffsetSec: t0 + 1800);
+
+      expect(out, isNotEmpty);
+      for (final p in out) {
+        expect(p['t']!, lessThan(t0 + 1800));
+      }
+    });
+
+    test('tonight\'s sleep before midnight is treated as sleep', () {
+      const t0 = 1780000000;
+      final sub = _rrSub(n: 3600, moving: {for (var i = 0; i < 3600; i += 4) i});
+      final spans = <double>[];
+      DerivationEngine.debugRespEstimator = (nn, nnt) {
+        spans.add(nnt.last - nnt.first);
+        return 15.0;
+      };
+      addTearDown(() => DerivationEngine.debugRespEstimator = null);
+
+      final out = DerivationEngine.dayRespCurve(sub,
+          tonightSleepOnsetSec: t0 + 1800);
+
+      expect(out, isNotEmpty);
+      for (var k = 0; k < out.length; k++) {
+        expect(out[k]['t']!, greaterThanOrEqualTo(t0 + 1800));
+        expect(out[k]['t']! * 1000 - spans[k],
+            greaterThanOrEqualTo((t0 + 1800) * 1000 - 1000));
+      }
+    });
+
+    test('a sleep window with no length changes nothing', () {
+      final sub = _rrSub(n: 1800, moving: {for (var i = 0; i < 1800; i += 4) i});
+      DerivationEngine.debugRespAttempts = 0;
+      DerivationEngine.dayRespCurve(sub,
+          sleepOnsetSec: 1780000000 + 900, sleepOffsetSec: 1780000000 + 900);
       expect(DerivationEngine.debugRespAttempts, 0);
     });
 

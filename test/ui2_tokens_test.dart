@@ -220,6 +220,9 @@ const _notComponents = {
   // Edge+ recovery card and health report button: the card reads the day on
   // build, the button opens a sheet that reads it; the ring itself is in.
   'RecoveryCard', 'HealthReportButton',
+  // Ghost run: live panel and summary cards read old routes through a loader
+  // and own a race (GhostPanel is pumped by test/ghost_live_test.dart).
+  'GhostLive', 'GhostPanel', 'GhostSummary', 'GhostSummaryCard',
   // shell and routing
   'AppShell', 'Domain', 'GalleryScreen',
   // Edge+ training plans: Scaffold routes that read Prefs and the database.
@@ -238,11 +241,22 @@ const _notComponents = {
   // onboarding routes
   'BootSplash', 'WelcomeScreen', 'WelcomeView', 'PairingScreen', 'PairingView',
   'ProfileSetupScreen', 'ProfileSetupView',
+  // Connected apps: a settings screen that signs in to and reads each service.
+  'ConnectedApps',
+  // The summary's heat and altitude line: it reads the stored route and, with
+  // the weather integration on, asks the network. conditions_test.dart pumps
+  // it against a fake repository.
+  'ConditionsNote',
   // profile routes
   'ProfileHome', 'ProfileHomeView', 'MoreSettings', 'MoreSettingsView',
   'NotificationSettings', 'NotificationSettingsView', 'EditProfile',
   'EditProfileView', 'DataScreen', 'AlarmScreen', 'AlarmScreenView',
   'ReportIssueScreen',
+  // The Apple Health / Health Connect sub-screen: a Scaffold route over
+  // AppState whose manage rows open the OS health-store grant sheet and the
+  // system settings on tap — a gallery case would fire a real HealthKit
+  // prompt from a screenshot sweep.
+  'HealthStoreScreen',
   // Developer-only route: drives a live image transfer to the strap, so a
   // gallery case would start one.
   'FirmwareFlashScreen',

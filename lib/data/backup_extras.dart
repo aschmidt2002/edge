@@ -64,6 +64,14 @@ const Map<String, String> kPrefsNotBackedUp = {
       'the new install has not asked yet',
   'health_weight_grant_seen': 'the WEIGHT grant is per install; the new '
       'install observes its own',
+  'intervals_icu_auto_push': 'belongs to this phone\'s intervals.icu sign-in, '
+      'which does not travel; connect again on the new phone',
+  'hue_room': 'names a room on the bridge linked to this phone; link the '
+      'bridge again on the new phone',
+  'integration_weather_on': 'needs location access granted on this phone; '
+      'turn it on again here',
+  'integration_calendar_on': 'needs calendar access granted on this phone; '
+      'turn it on again here',
 };
 
 const Map<String, String> kSecretsNotBackedUp = {
@@ -77,6 +85,14 @@ const Map<String, String> kSecretsNotBackedUp = {
       'pair the ring again on this phone',
   'lib/ai/food_photo.dart': 'Edge+ Gemini/Claude API keys for meal photos are a '
       'credential; enter it again on the new phone',
+  'lib/ble/adapters/helio_strap.dart': 'Helio strap auth key is a credential '
+      'read from secure storage; enter the key again on this phone',
+  'lib/ble/helio_strap_link.dart': 'Helio strap auth key is a credential; '
+      'pair the strap again on this phone',
+  'lib/integrations/intervals_icu.dart': 'intervals.icu token or API key is a '
+      'credential; connect again on the new phone',
+  'lib/integrations/hue.dart': 'Hue bridge link key and certificate pin are '
+      'credentials for one bridge; link the bridge again on the new phone',
 };
 
 /// The app root reloads presentation controllers after AppState adopts prefs.
@@ -143,6 +159,7 @@ const Map<String, String> kPrefTypes = {
   'coach_model': 'string',
   'gemini_model': 'string', // Edge+: Flash or Pro for every AI task
   'coach_timeout_seconds': 'int',
+  'coach_use_apple': 'bool',
   'coach_use_chatgpt': 'bool',
   'cycle_tracking_enabled': 'bool',
   'dev.mode': 'bool',
@@ -156,6 +173,7 @@ const Map<String, String> kPrefTypes = {
   'health_import_workouts_at': 'int',
   'health_sync': 'bool',
   'health_workout_import_deleted': 'stringList',
+  'health_routeless_workout_uuids': 'stringList',
   'issue_reports_sent': 'string',
   'last_inactivity_ms': 'int',
   'last_recovery_notif_day': 'string',
@@ -209,6 +227,10 @@ const Map<String, String> kPrefTypes = {
   'workout.rpe_skips': 'int',
   'workout.zone_alert_enabled': 'bool',
   'workout.zone_alert_target_zone': 'int',
+  'workout.ghost_buzz': 'bool',
+  'workout.interval_buzz': 'bool',
+  'workout.interval_last': 'string',
+  'workout.show_map': 'bool',
 };
 
 /// Dated or per-item key families: (prefix, suffix, stored type).
@@ -217,6 +239,9 @@ const List<(String, String, String)> kPrefTypeFamilies = [
   ('ecg.guard.', '', 'bool'),
   ('ecg.wrist.', '', 'string'),
   ('ecg.maverick.', '', 'bool'),
+  // Mirror of the strap's heart rate broadcast, keyed by band id. Travels:
+  // the strap's own reading overwrites it on the next connect.
+  ('band.hr_broadcast.', '', 'bool'),
   ('notif_fired:', '', 'bool'),
   ('notif_osid:', '', 'int'),
   ('notif_osslot:', '', 'string'),

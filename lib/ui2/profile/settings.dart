@@ -23,8 +23,10 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../compute/profile.dart'
     show plausibleAgeYears, plausibleHeightCm, plausibleWeightKg;
 import '../../data/off_lookup.dart';
-import '../../health/health_export.dart' show HealthLinkState;
+import '../../health/health_export.dart' show HealthExporter, HealthLinkState;
 import '../../health/health_import_state.dart';
+import '../../health/health_permission_status.dart'
+    show HealthPermissionSummary, HealthWriteAuth;
 import '../../health/health_profile_import.dart';
 import '../../l10n/app_localizations.dart';
 import '../../platform/tasker_bridge.dart';
@@ -43,9 +45,11 @@ import 'band_notifications.dart';
 import 'data.dart';
 import 'gallery.dart';
 import 'gestures.dart';
+import 'health_store.dart';
 import 'profile.dart';
 import 'report_issue.dart';
 import 'wearable_numbers.dart' show WearableDisplay, wearableSettingsGroup;
+import '../activity/tiles.dart' show setWorkoutMapOn, workoutMapOn;
 
 /// Unwind the profile stack back to the gate.
 ///
@@ -79,6 +83,7 @@ class _MoreSettingsState extends State<MoreSettings>
   /// Whether a food barcode may be looked up online. Not on AppState: it is a
   /// screen-local preference like the map basemap's, read straight off Prefs.
   bool _barcode = offLookupAllowed;
+  bool _workoutMap = workoutMapOn;
   String _version = '';
   int _taps = 0;
 
@@ -196,18 +201,34 @@ class _MoreSettingsState extends State<MoreSettings>
     final units = c.watch<UnitsController>();
     final theme = c.watch<ThemeController>();
     final clock = c.watch<ClockFormatController>();
+    final l = AppLocalizations.of(c);
     return MoreSettingsView(
+      // The band's own features (its alarm, buzz alerts, double-tap, step
+      // calibration) only where a band is paired; a wearable-only install
+      // would open screens that can only say "the band is not connected".
+      hasBand: app.isPaired,
       version: _version,
       devMode: _dev,
       onVersionTap: _tapVersion,
       onToggleDev: () => _setDev(false),
       onGallery: () => goto(c, const GalleryScreen()),
-      units: units.system.label,
-      appearance: theme.choice.label,
+      units: (units.system == UnitSystem.imperial
+              ? l?.settingsUnitsImperial
+              : l?.settingsUnitsMetric) ??
+          units.system.label,
+      appearance: switch (theme.choice) {
+        AppThemeChoice.system => l?.settingsAppearanceSystem ?? theme.choice.label,
+        AppThemeChoice.light => l?.settingsAppearanceLight ?? theme.choice.label,
+        AppThemeChoice.dark => l?.settingsAppearanceDark ?? theme.choice.label,
+      },
       clockFormat: clock.format,
       cycleTracking: app.cycleTrackingEnabled,
+      workoutMap: _workoutMap,
       zoneAlertEnabled: app.zoneAlertEnabled,
       zoneAlertZone: app.zoneAlertTargetZone,
+      showHrBroadcast: !app.isConnected || app.engine.isWhoopLink,
+      hrBroadcast: app.hrBroadcastEnabled,
+      hrBroadcastBusy: app.hrBroadcastBusy,
       appIcon: _icon,
       onPickIcon: _pickIcon,
       backgroundExempt: _bgExempt,
@@ -251,21 +272,37 @@ class _MoreSettingsState extends State<MoreSettings>
       },
       onToggleCycleTracking: () =>
           app.setCycleTrackingEnabled(!app.cycleTrackingEnabled),
+      onToggleWorkoutMap: () {
+        setWorkoutMapOn(!_workoutMap);
+        setState(() => _workoutMap = !_workoutMap);
+      },
       onTogglePhoneSteps: () => app.phoneStepsEnabled
           ? app.disablePhoneSteps()
           : app.requestPhoneSteps(),
       onToggleSleepHmm: () =>
           app.setSleepHmmStages(!app.sleepHmmStagesEnabled),
-      onToggleTelemetry: () => app.setTelemetryConsent(!app.telemetryConsent),
+      onToggleTelemetry: () async {
+        final messenger = ScaffoldMessenger.of(c);
+        try {
+          await app.setTelemetryConsent(!app.telemetryConsent);
+        } catch (_) {
+          // Collection already follows the tap this session; only the save failed.
+          if (!messenger.mounted) return;
+          messenger.showSnackBar(const SnackBar(
+              content: Text("Couldn't save that choice. It may reset when the "
+                  'app restarts.')));
+        }
+      },
       onToggleBarcodeLookup: () => _toggleBarcode(c),
       onToggleHealthShare: () => _toggleHealthShare(c, app),
-      onToggleHealthSync: () => _toggleHealthSync(app),
+      healthPermissions: app.healthPermissions,
       onToggleUpdateChecks: () =>
           app.setUpdateChecksEnabled(!app.updateChecksEnabled),
       onToggleZoneAlert: () =>
           app.setZoneAlertEnabled(!app.zoneAlertEnabled),
       onCycleZoneAlertZone: () => app.setZoneAlertTargetZone(
           app.zoneAlertTargetZone >= 5 ? 1 : app.zoneAlertTargetZone + 1),
+      onToggleHrBroadcast: () => _toggleHrBroadcast(c, app),
       onReset: () => _confirmReset(c, app),
     );
   }
@@ -364,15 +401,16 @@ class _IconChoice extends StatelessWidget {
 /// Turn the Apple Health / Health Connect EXPORT on or off.
 ///
 /// `setHealthSync` already requests the OS permission and kicks a first sync;
-/// this row is the only thing that was ever missing. Until it existed the app
-/// shipped a write entitlement, a usage string and ten Android WRITE_*
-/// permissions for a code path that could not run — see
-/// docs/internal/UNREACHABLE.md P1.
+/// the settings row used to be the only thing that was ever missing. Until it
+/// existed the app shipped a write entitlement, a usage string and ten Android
+/// WRITE_* permissions for a code path that could not run — see
+/// docs/internal/UNREACHABLE.md P1. The switch itself now lives on the
+/// [HealthStoreScreen]; this is the shared toggle behind it.
 ///
 /// Health Connect has two failure modes that are not refusals and must not be
 /// reported as one: it may not be installed, or it may be too old. Both are
 /// answered with the action that fixes them rather than an error.
-Future<void> _toggleHealthSync(AppState app) async {
+Future<void> toggleHealthSync(AppState app) async {
   if (app.healthSyncEnabled) {
     await app.setHealthSync(false);
     return;
@@ -417,6 +455,42 @@ String healthSyncSub(
     HealthLinkState.unknown =>
       l?.settingsHealthSyncChecking(store) ?? 'Checking $store…',
   };
+}
+
+/// The Data-group row's sub-line. Off-state as before; when the write is ON,
+/// the per-type permission read decides — a grant revoked in OS Settings
+/// shows here immediately (re-read on every foreground resume), instead of
+/// only surfacing as a silently skipped export.
+String healthStoreSub(BuildContext c, bool on, HealthLinkState state,
+    String store, Map<String, HealthWriteAuth> perms) {
+  final l = AppLocalizations.of(c);
+  if (!on) {
+    return l?.settingsHealthSyncOff(store) ?? 'Off. Nothing is written to $store';
+  }
+  final s = HealthPermissionSummary(perms);
+  if (s.anyDenied) {
+    return l?.settingsHealthSyncPermsDenied(s.denied, s.total, store) ??
+        '${s.denied} of ${s.total} permissions denied in $store — tap to review';
+  }
+  if (s.allAuthorized) {
+    return l?.settingsHealthSyncPermsOk(s.total, store) ??
+        'All ${s.total} permissions granted in $store';
+  }
+  // Permission counts are only meaningful on Apple, where the status read is
+  // native. On Android the read is all-unknown by design, so fall through to
+  // the availability copy (notInstalled / needsUpdate / ready) instead of
+  // printing misleading counts.
+  if (HealthExporter.isApple && s.total > 0) {
+    // Unreadable is NOT "not decided": unknown means the store did not answer.
+    if (s.unknown > 0) {
+      return l?.settingsHealthSyncPermsUnknown(s.unknown, s.total, store) ??
+          'Permission status could not be read from $store — ${s.unknown} of ${s.total} types unknown';
+    }
+    // Only notDetermined remains here — "not decided yet" is accurate for it.
+    return l?.settingsHealthSyncPermsPartial(s.authorized, s.total, store) ??
+        '${s.authorized} of ${s.total} permissions granted in $store — some not decided yet';
+  }
+  return healthSyncSub(c, on, state, store);
 }
 
 /// Grant or withdraw the whole-database health contribution.
@@ -569,12 +643,37 @@ Future<void> _confirmReset(BuildContext c, AppState app) async {
   }
 }
 
+Future<void> _toggleHrBroadcast(BuildContext c, AppState app) async {
+  if (app.hrBroadcastBusy) return;
+  final messenger = ScaffoldMessenger.of(c);
+  final l = AppLocalizations.of(c);
+  if (!app.isConnected) {
+    messenger.showSnackBar(SnackBar(
+      content: Text(l?.settingsHrBroadcastNeedConnection ??
+          'Connect to your strap first'),
+    ));
+    return;
+  }
+  final r = await app.setHrBroadcast(!app.hrBroadcastEnabled);
+  if (r == HrBroadcastResult.applied || !c.mounted) return;
+  messenger.showSnackBar(SnackBar(
+    content: Text(r == HrBroadcastResult.notSaved
+        ? (l?.settingsHrBroadcastNotSaved ??
+            'Strap updated, but the setting could not be saved')
+        : (l?.settingsHrBroadcastFailed ??
+            'Could not update strap — try again when connected')),
+  ));
+}
+
 class MoreSettingsView extends StatelessWidget {
   final String units, appearance;
 
   /// 12- or 24-hour clock, or whatever the OS says ("System", the default).
   final ClockFormat clockFormat;
   final bool phoneSteps, telemetry, barcodeLookup, cycleTracking;
+
+  /// The route drawn on the workout screen. Off: a single start pin.
+  final bool workoutMap;
 
   /// EXPERIMENTAL HMM sleep staging (PR #628 review) — off by default.
   final bool sleepHmm;
@@ -583,6 +682,9 @@ class MoreSettingsView extends StatelessWidget {
   /// (1..5) is only meaningful — and only drawn — while this is on.
   final bool zoneAlertEnabled;
   final int zoneAlertZone;
+  final bool showHrBroadcast;
+  final bool hrBroadcast;
+  final bool hrBroadcastBusy;
 
   /// The home-screen icon, or null where the OS will not change it — Android,
   /// and the managed iOS configurations that refuse. Null means the row is not
@@ -612,6 +714,10 @@ class MoreSettingsView extends StatelessWidget {
   final bool healthSync;
   final HealthLinkState healthState;
   final String healthStore;
+  /// Per-type WRITE authorization from the last read, keyed by
+  /// [HealthPermType.key] — only summarized on the row, listed on the
+  /// sub-screen.
+  final Map<String, HealthWriteAuth> healthPermissions;
 
   /// The update-check row appears only on a build that can check.
   final bool showUpdateChecks, updateChecks;
@@ -631,6 +737,10 @@ class MoreSettingsView extends StatelessWidget {
 
   final VoidCallback? onVersionTap, onToggleDev, onGallery;
 
+  /// A band is paired: its own rows show (alarm, zone-alert buzz,
+  /// double-tap, step calibration). Default true (gallery, tests).
+  final bool hasBand;
+
   final VoidCallback? onEditProfile,
       onAlarm,
       onNotifications,
@@ -644,11 +754,12 @@ class MoreSettingsView extends StatelessWidget {
       onToggleTelemetry,
       onToggleBarcodeLookup,
       onToggleCycleTracking,
+      onToggleWorkoutMap,
       onToggleHealthShare,
-      onToggleHealthSync,
       onToggleUpdateChecks,
       onToggleZoneAlert,
       onCycleZoneAlertZone,
+      onToggleHrBroadcast,
       onReset;
 
   const MoreSettingsView({
@@ -667,11 +778,16 @@ class MoreSettingsView extends StatelessWidget {
     this.healthSync = false,
     this.healthState = HealthLinkState.unknown,
     this.healthStore = 'Apple Health',
+    this.healthPermissions = const {},
     this.telemetry = false,
     this.barcodeLookup = true,
     this.cycleTracking = false,
+    this.workoutMap = false,
     this.zoneAlertEnabled = false,
     this.zoneAlertZone = 3,
+    this.showHrBroadcast = true,
+    this.hrBroadcast = false,
+    this.hrBroadcastBusy = false,
     this.showHealthShare = false,
     this.healthShare = false,
     this.showUpdateChecks = false,
@@ -685,6 +801,7 @@ class MoreSettingsView extends StatelessWidget {
     this.onGallery,
     this.onEditProfile,
     this.onAlarm,
+    this.hasBand = true,
     this.onNotifications,
     this.onData,
     this.onAutomation,
@@ -696,11 +813,12 @@ class MoreSettingsView extends StatelessWidget {
     this.onToggleTelemetry,
     this.onToggleBarcodeLookup,
     this.onToggleCycleTracking,
+    this.onToggleWorkoutMap,
     this.onToggleHealthShare,
-    this.onToggleHealthSync,
     this.onToggleUpdateChecks,
     this.onToggleZoneAlert,
     this.onCycleZoneAlertZone,
+    this.onToggleHrBroadcast,
     this.onReset,
   });
 
@@ -726,6 +844,7 @@ class MoreSettingsView extends StatelessWidget {
                 // on the Profile screen — because two doors to one form is how
                 // a user ends up unsure which one is the real setting.
                 settingsGroup(c, l?.settingsGroupTheBand ?? 'The band', [
+                  if (hasBand) ...[
                   SetRow(LucideIcons.alarmClock, C.orange,
                       l?.settingsAlarmRowTitle ?? 'Alarm',
                       sub: l?.settingsAlarmRowSub ??
@@ -763,6 +882,18 @@ class MoreSettingsView extends StatelessWidget {
                                   ?.settingsDoubleTapRowSub ??
                               'What a double-tap on the band does',
                           onTap: () => goto(c, const BandGestures()))),
+                  if (showHrBroadcast)
+                    SetRow(
+                      LucideIcons.radio,
+                      C.blue,
+                      l?.settingsHrBroadcastRowTitle ?? 'HR broadcast',
+                      sub: l?.settingsHrBroadcastRowSub ??
+                          'Broadcast live heart rate over standard Bluetooth to gym equipment and fitness apps',
+                      value: hrBroadcastBusy ? '…' : (hrBroadcast ? on : off),
+                      chevron: false,
+                      onTap: hrBroadcastBusy ? null : onToggleHrBroadcast,
+                    ),
+                  ],
                   if (backgroundExempt != null)
                     SetRow(LucideIcons.batteryCharging, C.green,
                         l?.settingsKeepAliveRowTitle ??
@@ -834,6 +965,13 @@ class MoreSettingsView extends StatelessWidget {
                               'everything already logged',
                       value: cycleTracking ? on : off,
                       onTap: onToggleCycleTracking),
+                  SetRow(LucideIcons.map, C.green,
+                      l?.settingsWorkoutMapRowTitle ?? 'Map on workouts',
+                      sub: l?.settingsWorkoutMapRowSub ??
+                          'Off shows only where the workout started',
+                      value: workoutMap ? on : off,
+                      chevron: false,
+                      onTap: onToggleWorkoutMap),
                 ]),
                 settingsGroup(c, l?.settingsGroupData ?? 'Data', [
                   SetRow(LucideIcons.download, C.green,
@@ -847,12 +985,16 @@ class MoreSettingsView extends StatelessWidget {
                   // was already written and simply had no way to be switched
                   // on, so the write entitlement and usage strings described a
                   // path that could not run.
-                  SetRow(LucideIcons.heartPulse, C.red,
-                      l?.settingsWriteToHealthStoreRowTitle(healthStore) ??
-                          'Write to $healthStore',
-                      sub: healthSyncSub(c, healthSync, healthState, healthStore),
+                  // Named after the store itself, and it OPENS the
+                  // sub-screen (on/off switch + per-type permission list)
+                  // rather than toggling in place: a revoked Apple Health
+                  // grant must be visible and fixable, not discovered on the
+                  // next silently skipped write.
+                  SetRow(LucideIcons.heartPulse, C.red, healthStore,
+                      sub: healthStoreSub(c, healthSync, healthState, healthStore,
+                          healthPermissions),
                       value: healthSync ? on : off,
-                      onTap: onToggleHealthSync),
+                      onTap: () => goto(c, const HealthStoreScreen())),
                   SetRow(LucideIcons.footprints, C.teal,
                       l?.settingsStepsRowTitle ?? 'Steps',
                       sub: l?.settingsStepsRowSub ??
@@ -865,6 +1007,7 @@ class MoreSettingsView extends StatelessWidget {
               // 100 Hz pedometer — see step_calibration.dart for why it must be
               // measured rather than assumed, and for what makes it different
               // from the guided calibration app_state.dart records as removed.
+                  if (hasBand)
                   SetRow(
                       LucideIcons.footprints,
                       C.teal,
@@ -878,7 +1021,7 @@ class MoreSettingsView extends StatelessWidget {
                   SetRow(LucideIcons.bug, C.orange,
                       l?.settingsCrashReportsRowTitle ?? 'Crash reports',
                       sub: l?.settingsCrashReportsRowSub ??
-                          'Nothing is sent until you say so',
+                          'Crash reports and usage counts, tied to a random install ID. No health data',
                       value: telemetry ? on : off,
                       onTap: onToggleTelemetry),
                   SetRow(LucideIcons.messageSquareWarning, C.orange,
@@ -1056,8 +1199,15 @@ class _NotificationSettingsState extends State<NotificationSettings>
   /// Whether the strap-buzz relay exists on this platform. Android only —
   /// iOS gives no app access to another app's notifications — and the row is
   /// absent rather than disabled there, so there is nothing to explain.
-  bool get _relaySupported =>
-      defaultTargetPlatform == TargetPlatform.android;
+  bool get _relaySupported {
+    if (defaultTargetPlatform != TargetPlatform.android) return false;
+    // It buzzes the band: no band, no row.
+    try {
+      return context.read<AppState>().isPaired;
+    } catch (_) {
+      return true; // no AppState above (gallery): as before
+    }
+  }
 
   Future<void> _apply(NotificationPrefs next) async {
     setState(() => _prefs = next);
@@ -1523,16 +1673,18 @@ class EditProfile extends StatelessWidget {
         if (!c.mounted) return ('', false, null);
         final app = c.read<AppState>();
         final changes = healthProfileChanges(app.user, snap);
-        final merged = mergeHealthProfile(app.user, snap);
+        final before = Map<String, dynamic>.from(app.user ?? const {});
+        final merged = mergeHealthProfile(before, snap);
         // Nothing to write is not a write of the same thing: `updateProfile`
-        // persists the profile and notifies every listener.
+        // persists the profile and notifies every listener. And nothing
+        // changed means no field to rewrite, so an unsaved edit stays.
         if (changes.isEmpty) {
           return (
             l?.settingsImportNoChange(snap.found.join(', ')) ??
                 'Read ${snap.found.join(', ')}. Your profile already says the '
                     'same thing, so nothing changed.',
             false,
-            merged,
+            const <String, dynamic>{},
           );
         }
         await app.updateProfile(merged);
@@ -1540,7 +1692,13 @@ class EditProfile extends StatelessWidget {
           l?.settingsImportUpdated(changes.join(', '), storeName) ??
               'Updated ${changes.join(', ')} from $storeName.',
           false,
-          merged
+          // Only what the import changed: the form rewrites just these, so
+          // a field the user is typing in and the store left alone keeps
+          // the typed value.
+          {
+            for (final e in merged.entries)
+              if (before[e.key] != e.value) e.key: e.value,
+          }
         );
       },
       onSave: (fields) async {
@@ -1647,12 +1805,18 @@ class _EditProfileViewState extends State<EditProfileView> {
     try {
       final (note, failed, fields) = await job();
       if (!mounted) return;
+      // Only the keys that came back: anything else is the user's, typed
+      // or not, and the import has no business putting the stored value back.
       if (fields != null) {
-        _age.text = _s(fields['age']);
-        _shownHeightCm = fields['height_cm'] as num?;
-        _shownWeightKg = fields['weight_kg'] as num?;
-        _height.text = _u.heightField(_shownHeightCm);
-        _weight.text = _u.weightField(_shownWeightKg);
+        if (fields.containsKey('age')) _age.text = _s(fields['age']);
+        if (fields.containsKey('height_cm')) {
+          _shownHeightCm = fields['height_cm'] as num?;
+          _height.text = _u.heightField(_shownHeightCm);
+        }
+        if (fields.containsKey('weight_kg')) {
+          _shownWeightKg = fields['weight_kg'] as num?;
+          _weight.text = _u.weightField(_shownWeightKg);
+        }
         _sex = (fields['sex'] as String?)?.toLowerCase() ?? _sex;
       }
       setState(() {
@@ -1688,7 +1852,10 @@ class _EditProfileViewState extends State<EditProfileView> {
   /// removed rather than merged over — which meant a typo ("78 kg", "78,5")
   /// parsed to null and wiped the stored weight while the screen popped as if
   /// it had saved. Blank still clears; a typo now stops the save and says so.
-  void _save() {
+  bool _saving = false;
+
+  Future<void> _save() async {
+    if (_saving) return;
     final l = AppLocalizations.of(context);
     final age = Typed.of(_age.text);
     final height = Typed.of(_height.text);
@@ -1726,14 +1893,27 @@ class _EditProfileViewState extends State<EditProfileView> {
       sayImplausible(context, off);
       return;
     }
-    widget.onSave({
-      'name': _name.text.trim().isEmpty ? null : _name.text.trim(),
-      'sex': _sex,
-      'age': age.value?.round(),
-      // Typed in the units on the label, stored in metric.
-      'height_cm': heightCm,
-      'weight_kg': weightKg,
-    });
+    // Awaited, and once at a time: a refused save throws on purpose so it
+    // is not reported as saved, and a second tap must not race the first.
+    _saving = true;
+    try {
+      await widget.onSave({
+        'name': _name.text.trim().isEmpty ? null : _name.text.trim(),
+        'sex': _sex,
+        'age': age.value?.round(),
+        // Typed in the units on the label, stored in metric.
+        'height_cm': heightCm,
+        'weight_kg': weightKg,
+      });
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+            content: Text(l?.healthCouldNotSaveIt('$e') ??
+                'Could not save it: $e')));
+      }
+    } finally {
+      _saving = false;
+    }
   }
 
   @override

@@ -49,6 +49,23 @@ const _recordNights = 14;
 /// enough to still be "you lately" rather than "you last season".
 const _window = 28;
 
+/// Other sleep shorter than this is not worth a line under the total (the nap
+/// detector's own floor is 15 min).
+const _kOtherSleepMinMin = 15;
+
+/// Minutes asleep in the day's periods that are not the main sleep. A period
+/// with no known duration adds nothing (the stored total is absent then, and
+/// the caller shows no line without it).
+int _otherSleepMin(Object? periods) {
+  if (periods is! List) return 0;
+  var sum = 0;
+  for (final p in periods.whereType<Map>()) {
+    if (p['is_main'] == true) continue;
+    sum += (p['duration_min'] as num?)?.round() ?? 0;
+  }
+  return sum;
+}
+
 /// The window a "Change the times" correction means. Each picked clock time
 /// lands on whichever calendar day puts it nearest the time it corrects, so a
 /// bedtime moved across midnight (23:50 → 00:20, or 00:30 → 23:40) stays on
@@ -184,7 +201,7 @@ String sleepReadingText(AppLocalizations? l, num value, int places,
 /// A stage interval as one label. Seconds in, because that is what the analytics
 /// interval carries; `hm` wants minutes.
 String _rangeText(ana.StageInterval i) =>
-    '${hm(i.loSec / 60)}–${hm(i.hiSec / 60)}';
+    '${nbsp(hm(i.loSec / 60))}–${nbsp(hm(i.hiSec / 60))}';
 
 String _capitalise(String s) =>
     s.isEmpty ? s : s[0].toUpperCase() + s.substring(1);
@@ -804,7 +821,7 @@ class _SleepDetailState extends State<SleepDetail> with RevisionReload {
                   l?.sleepDetailNoNightBody ??
                   'No stretch of band recordings long enough to score.'),
           fix: rejected ? '' : (l?.sleepDetailNoNightFix ??
-              'Wear the band overnight and sync in the morning'),
+              'Wear your device overnight and sync in the morning'),
           icon: rejected ? LucideIcons.undo2 : LucideIcons.moon,
         ),
         // Undo goes back to automatic, which needs the whole night window.
@@ -964,6 +981,11 @@ class _SleepDetailState extends State<SleepDetail> with RevisionReload {
     final tst = n['duration_min'] as num?;
     final eff = n['efficiency'] as num?;
     final inBed = n['in_bed_min'] as num?;
+    final allDay = n['total_asleep_min'] as num?;
+    // Other sleep is read off the same bounded periods the total is summed from,
+    // not `total - duration_min`: a main period clamped on read would otherwise
+    // hide real naps.
+    final other = _otherSleepMin(n['periods']);
     final from = clockOfTs(n['onset_ts'] as num?);
     final to = clockOfTs(n['wake_ts'] as num?);
     // Wall clock minus the minutes nobody watched. `efficiency_pct` has always
@@ -1005,6 +1027,13 @@ class _SleepDetailState extends State<SleepDetail> with RevisionReload {
               ),
           ],
         ),
+        // A second sleep or naps the same day. Absent total stays absent: an
+        // unjudged nap day publishes no total, so nothing is claimed here.
+        if (allDay != null && other >= _kOtherSleepMinMin)
+          Text(
+              l?.sleepDetailOtherSleep(hm(other), hm(allDay)) ??
+                  'Plus ${hm(other)} of other sleep, ${hm(allDay)} in all',
+              style: F.body.copyWith(color: p.ink2)),
         if (from.isNotEmpty && to.isNotEmpty)
           Text('$from – $to', style: F.cap.copyWith(color: p.ink3)),
         if (d.isLatestNight && d.score != null)
