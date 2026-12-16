@@ -275,6 +275,24 @@ class BandStatus {
 bool isLinkAuthRefusal(int? code) =>
     code == 5 || code == 8 || code == 15 || code == 137;
 
+/// How many times a refused notification registration is retried in place
+/// before it counts as a refused bond.
+const int kRegistrationAuthRetries = 2;
+
+/// iOS sets link encryption up on its own schedule after the first access that
+/// needs it, so the first registration on a freshly connected band can come
+/// back "Encryption is insufficient" (15) while the key is still being agreed.
+/// Failing the whole connection there threw away a working link, redid
+/// connect and discovery, and counted each pass toward the bond-refusal
+/// give-up that pauses auto-reconnect (one report's log shows seven such
+/// passes before the band answered). [retry] is how many in-place retries were
+/// already made; returns the wait before the next one, or null to stop and
+/// treat it as a refused bond.
+Duration? registrationAuthRetryDelay({required int retry, required int? code}) =>
+    retry < kRegistrationAuthRetries && isLinkAuthRefusal(code)
+        ? const Duration(milliseconds: 1500)
+        : null;
+
 /// True for WHOOP 5.0 / MG firmware 50.43.x, which keeps answering commands
 /// but sends no history or live data until a WHOOP-signed membership token is
 /// on the band (edge#673; reported on 50.43.1.0 and 50.43.2.0).
@@ -643,21 +661,24 @@ class RecordGate {
 /// regression is caught even across the reconnect that a reboot itself
 /// usually causes — the two events are correlated, not sequential.
 class CounterRegressionDetector {
-  int? _lastCounter;
+  int? _seed;
+  // Last counter per record type: v26 PPG and the 1 Hz records interleave in
+  // one burst with their own runs, so one shared "last" flags every record.
+  final Map<int, int> _last = {};
 
   /// Regressions observed since construction (never reset by [reset] — reset
   /// only clears the last-seen counter for reseeding at a fresh connect).
   int regressions = 0;
 
-  CounterRegressionDetector({int? seedCounter}) : _lastCounter = seedCounter;
+  CounterRegressionDetector({int? seedCounter}) : _seed = seedCounter;
 
   /// Feed the next record's raw hardware counter (u32, may wrap on a
   /// sufficiently long-running band). Returns true exactly when this counter
   /// is a genuine regression against the previous one (not benign u32
   /// wraparound near the top of the range).
-  bool feed(int counter) {
-    final prev = _lastCounter;
-    _lastCounter = counter;
+  bool feed(int counter, {int kind = 0}) {
+    final prev = _last[kind] ?? _seed;
+    _last[kind] = counter;
     if (prev == null || counter >= prev) return false;
     // Wraparound guard: prev near the top of u32, counter near 0 is normal
     // roll-over on an extremely long-running band, not a reboot.
@@ -670,7 +691,8 @@ class CounterRegressionDetector {
   /// Re-seed for a fresh connection (does not clear the lifetime [regressions]
   /// count — that's diagnostics across the engine's lifetime).
   void reseed(int? seedCounter) {
-    _lastCounter = seedCounter;
+    _seed = seedCounter;
+    _last.clear();
   }
 }
 
@@ -2139,6 +2161,11 @@ class LiveStreamOwners {
   /// R-R for coherence and RMSSD).
   final bool breathing;
 
+  /// A feature with its own bounded lifetime is watching live HR (stay-awake,
+  /// back-to-sleep, bedtime guard, recovery check). HR only, foreground or
+  /// background; the feature releases it when it ends.
+  final bool hrHold;
+
   /// A bounded movement-reminder sampling window is open (IMU-only). There is
   /// no scheduler yet: enabling the reminder preference must NOT hold IMU, and
   /// sampling only inside windows cannot prove stillness between them.
@@ -2161,6 +2188,7 @@ class LiveStreamOwners {
     this.activeWorkout = false,
     this.foregroundGaitWorkout = false,
     this.breathing = false,
+    this.hrHold = false,
     this.movementSampling = false,
     this.passiveStrapSteps = false,
     this.foreground = false,
@@ -2172,13 +2200,14 @@ class LiveStreamOwners {
   String toString() => 'LiveStreamOwners('
       'hrView: $visibleLiveHrView, workout: $activeWorkout, '
       'fgGait: $foregroundGaitWorkout, breathing: $breathing, '
+      'hrHold: $hrHold, '
       'movement: $movementSampling, '
       'passiveSteps: $passiveStrapSteps, foreground: $foreground)';
 }
 
 /// The streams the current owners call for.
 ///
-///   wantHr  = visibleLiveHrView || activeWorkout || breathing
+///   wantHr  = visibleLiveHrView || activeWorkout || breathing || hrHold
 ///   wantImu = foregroundGaitWorkout || movementSampling || passiveStrapSteps
 ///
 /// plus, on gen4 only, `foreground` as an owner of both (see
@@ -2197,6 +2226,7 @@ LiveStreamIntent desiredLiveStreams(
   final hr = o.visibleLiveHrView ||
       o.activeWorkout ||
       o.breathing ||
+      o.hrHold ||
       legacy;
   final imu = (o.foregroundGaitWorkout ||
           o.movementSampling ||
@@ -2458,3 +2488,26 @@ class NotifyDiag {
   }
 }
 
+
+/// Whether a finished connected drain may stamp the drained-empty marker
+/// ([LocalDb.noteDrainedEmpty]): the tail is durable, nothing is buffered, the
+/// strap's clock is correlated (the marker is in the strap's frame), the
+/// frontier is real, and the band's own newest record is no more than
+/// [gapSec] ahead of it (otherwise the band still held records we do not).
+class DrainedEmptyPolicy {
+  DrainedEmptyPolicy._();
+
+  static bool shouldStamp({
+    required bool tailDurable,
+    required bool hasClockRef,
+    required int bufferedRecords,
+    required int frontierSec,
+    required int? newestSec,
+    required int gapSec,
+  }) =>
+      tailDurable &&
+      hasClockRef &&
+      bufferedRecords == 0 &&
+      frontierSec > 0 &&
+      (newestSec == null || newestSec - frontierSec <= gapSec);
+}

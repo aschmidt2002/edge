@@ -24,6 +24,7 @@ import 'metric_detail.dart' show detailLinkRow;
 import 'sleep_detail.dart';
 import 'wellness_screen.dart';
 import 'winddown_screen.dart';
+import '../../state/vitals_only.dart';
 
 class SleepTab extends StatelessWidget {
   const SleepTab({super.key});
@@ -34,11 +35,17 @@ class SleepTab extends StatelessWidget {
     void push(Widget w) => Navigator.of(c)
         .push(MaterialPageRoute<void>(builder: (_) => w));
     final stress = tr(c, 'Schlaf-Stress', 'Sleep stress');
-    return SleepDetail(
+    // No-scores mode (Settings › Vitals only) drops the whole plan: a turn-in
+    // target, the recovery score's drivers and tonight's need are all targets
+    // or a score's breakdown. Rebuilt live when the setting flips.
+    return ListenableBuilder(
+      listenable: VitalsOnlyMode.instance,
+      builder: (c, _) => SleepDetail(
       embedded: true,
       // Edge+: one heading for tonight, the planner first (it is the one
       // with something to set), the coach's figures under it.
       todayFooter: [
+        if (!VitalsOnlyMode.instance.on)
         Section(
           tr(c, 'Heute Nacht', 'Tonight'),
           const Column(
@@ -79,6 +86,7 @@ class SleepTab extends StatelessWidget {
           ),
         ]),
       ],
+    ),
     );
   }
 }

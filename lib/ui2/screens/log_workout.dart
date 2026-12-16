@@ -43,6 +43,7 @@ import '../../health/health_export.dart';
 import '../../health/health_workout_import.dart' show rememberDeletedUuid;
 import '../../l10n/app_localizations.dart';
 import '../../l10n/date_text.dart';
+import '../../state/vitals_only.dart';
 import '../../state/app_state.dart';
 import '../activity/catalogue.dart';
 import '../profile/profile.dart' show SetRow, settingsGroup;
@@ -228,6 +229,7 @@ class _LogWorkoutState extends State<LogWorkout> {
     if (picked == null || !mounted) return;
     final span = _end.difference(_start);
     setState(() {
+      _wrote = null;
       _start = DateTime(
           picked.year, picked.month, picked.day, _start.hour, _start.minute);
       _end = _start.add(span);
@@ -242,6 +244,7 @@ class _LogWorkoutState extends State<LogWorkout> {
     );
     if (picked == null || !mounted) return;
     setState(() {
+      _wrote = null;
       if (isStart) {
         final span = _end.difference(_start);
         _start = DateTime(_start.year, _start.month, _start.day, picked.hour,
@@ -277,7 +280,9 @@ class _LogWorkoutState extends State<LogWorkout> {
       shape: const RoundedRectangleBorder(borderRadius: R.rXl),
       builder: (_) => const _TypeSheet(),
     );
-    if (picked != null) setState(() => _activity = picked);
+    if (picked != null) {
+      setState(() => (_activity = picked, _wrote = null));
+    }
   }
 
   Future<void> _save() async {
@@ -327,9 +332,7 @@ class _LogWorkoutState extends State<LogWorkout> {
           if (!mounted) return;
           setState(() {
             _saving = false;
-            _failed = l?.logWorkoutImportedHrGone ??
-                'Heart rate for this workout is no longer stored, so the band '
-                    'cannot score it.';
+            _failed = _hrGone(l);
           });
           return;
         }
@@ -348,10 +351,15 @@ class _LogWorkoutState extends State<LogWorkout> {
         if (!mounted) return;
         setState(() {
           _saving = false;
-          _wrote = l?.logWorkoutUnscoredSaved ??
-              'Saved. No heart rate was recorded over that window, so it '
-                  'has no strain and no calorie figure — the times are all this '
-                  'one carries.';
+          _wrote = VitalsOnlyMode.instance.on
+              ? (l?.logWorkoutUnmeasuredSaved ??
+                  'Saved. No heart rate was recorded over that window, so it '
+                      'has no calorie figure — the times are all this one '
+                      'carries.')
+              : (l?.logWorkoutUnscoredSaved ??
+                  'Saved. No heart rate was recorded over that window, so it '
+                      'has no strain and no calorie figure — the times are all '
+                      'this one carries.');
         });
         return;
       }
@@ -418,27 +426,29 @@ class _LogWorkoutState extends State<LogWorkout> {
                     SetRow(_activity.icon, _activity.color,
                         l?.logWorkoutActivityLabel ?? 'Activity',
                         value: _activity.displayName(c),
-                        onTap: _pickActivity,
+                        onTap: _saving ? null : _pickActivity,
                       ),
                   SetRow(LucideIcons.calendar, C.blue,
                       l?.logWorkoutDateLabel ?? 'Date',
                       value: dayLabel(_start, now: widget.now, l: l),
-                      onTap: _pickDate),
+                      onTap: _saving ? null : _pickDate),
                   SetRow(LucideIcons.play, C.green,
                       l?.logWorkoutStartedLabel ?? 'Started',
                       value:
                           formatMinuteOfDay(_start.hour * 60 + _start.minute),
-                      onTap: () => _pickTime(isStart: true)),
+                      onTap: _saving ? null : () => _pickTime(isStart: true)),
                   SetRow(LucideIcons.square, C.orange,
                       l?.logWorkoutEndedLabel ?? 'Ended',
                       value: formatMinuteOfDay(_end.hour * 60 + _end.minute),
                       sub: _end.day != _start.day
                           ? (l?.logWorkoutNextMorningSub ?? 'the next morning')
                           : '',
-                      onTap: () => _pickTime(isStart: false)),
+                      onTap: _saving ? null : () => _pickTime(isStart: false)),
                   SetRow(LucideIcons.timer, C.purple,
                       l?.logWorkoutLengthLabel ?? 'Length',
-                      value: mins > 0 ? '$mins min' : '—',
+                      value: mins > 0
+                          ? (l?.activityLengthMinutes(mins) ?? '$mins min')
+                          : '—',
                       chevron: false),
                 ]),
                 const SizedBox(height: S.x4),
@@ -459,23 +469,36 @@ class _LogWorkoutState extends State<LogWorkout> {
                           : (l?.logWorkoutLoggedTitle ?? 'Workout logged'),
                       _wrote!, icon: LucideIcons.circleCheck)
                 else
-                  StatusCard(
-                    l?.logWorkoutScoredTitle ?? 'Scored from what the band recorded',
-                    l?.logWorkoutScoredBody ??
-                        'Strain and calories come from your heart rate within these times, the same way the day is scored. Nothing is guessed from duration.',
-                    icon: LucideIcons.heartPulse,
-                  ),
+                  VitalsOnlyMode.instance.on
+                      ? StatusCard(
+                          l?.logWorkoutMeasuredTitle ??
+                              'Measured from what the band recorded',
+                          l?.logWorkoutMeasuredBody ??
+                              'Calories come from your heart rate within these times. Nothing is guessed from duration.',
+                          icon: LucideIcons.heartPulse,
+                        )
+                      : StatusCard(
+                          l?.logWorkoutScoredTitle ??
+                              'Scored from what the band recorded',
+                          l?.logWorkoutScoredBody ??
+                              'Strain and calories come from your heart rate within these times, the same way the day is scored. Nothing is guessed from duration.',
+                          icon: LucideIcons.heartPulse,
+                        ),
                 const SizedBox(height: S.x4),
                 BigButton(
                   _saving
                       ? (l?.logWorkoutSaving ?? 'Saving…')
+                      : _wrote != null
+                          ? (l?.actionDone ?? 'Done')
                       : widget.suggestion != null
                           ? (l?.activitySaveConfirm ?? 'Save and confirm')
                           : retime
                           ? (l?.logWorkoutSaveNewTimes ?? 'Save the new times')
                           : (l?.logWorkoutLogIt ?? 'Log it'),
                   icon: LucideIcons.check,
-                  onTap: bad == null && !_saving ? _save : null,
+                  onTap: _wrote != null
+                      ? () => Navigator.of(c).pop(true)
+                      : (bad == null && !_saving ? _save : null),
                 ),
                 ],
               ),
@@ -616,13 +639,11 @@ Future<void> scoreImportedWorkout(
   final s = start.millisecondsSinceEpoch ~/ 1000;
   final e = end.millisecondsSinceEpoch ~/ 1000;
   final stored = await (hasHr ??
-      (s, e) async => (await LocalDb.hrSamplesInRange(s, e)).isNotEmpty)(s, e);
+      (s, e) async => (await LocalDb.hrSamplesInRange(s, e - 1)).isNotEmpty)(s, e);
   if (!c.mounted) return;
   if (!stored) {
     ScaffoldMessenger.of(c).showSnackBar(SnackBar(
-      content: Text(l?.logWorkoutImportedHrGone ??
-          'Heart rate for this workout is no longer stored, so the band '
-              'cannot score it.'),
+      content: Text(_hrGone(l)),
     ));
     return;
   }
@@ -632,10 +653,20 @@ Future<void> scoreImportedWorkout(
       end: end,
       activity: activity,
       importedUuid: uuid,
-      title: l?.logWorkoutScoreWithBand ?? 'Score with band heart rate',
+      title: VitalsOnlyMode.instance.on
+          ? (l?.logWorkoutUseBandHr ?? 'Use band heart rate')
+          : (l?.logWorkoutScoreWithBand ?? 'Score with band heart rate'),
     ),
   ));
 }
+
+String _hrGone(AppLocalizations? l) => VitalsOnlyMode.instance.on
+    ? (l?.logWorkoutImportedHrGoneNoScores ??
+        'Heart rate for this workout is no longer stored, so the band cannot '
+            'measure it.')
+    : (l?.logWorkoutImportedHrGone ??
+        'Heart rate for this workout is no longer stored, so the band '
+            'cannot score it.');
 
 /// Pending workouts for the History tab, independent of push preferences.
 // CLAIM(workout-suggestion-read-seam): Activity reads the same repository as

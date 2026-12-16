@@ -617,7 +617,7 @@ void main() {
 
     // Edge+: a measured ring carries its number inside, so no caption is
     // drawn under it in any language; the 92% is still spoken.
-    for (final lang in ['de', 'en', 'es', 'fr', 'hi', 'ru', 'th', 'zh']) {
+    for (final lang in ['de', 'en', 'es', 'fr', 'hi', 'pt', 'ru', 'th', 'zh']) {
       testWidgets('$lang at 320 pt x1.3 draws no caption under a measured ring',
           (t) async {
         await _rings(t, slept(), w: 320, scale: 1.3, locale: Locale(lang));

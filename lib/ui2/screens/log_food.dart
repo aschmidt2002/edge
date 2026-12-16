@@ -719,8 +719,12 @@ class _LogFoodSheetState extends State<LogFoodSheet> {
               ],
             ),
             const SizedBox(height: S.x3),
+            // Flat card2 insets, like every other sheet's: a card-coloured
+            // Surface on a card-coloured sheet was nothing but its shadow.
             Surface(
               pad: const EdgeInsets.symmetric(horizontal: S.x4),
+              color: p.card2,
+              elevation: 0,
               child: Column(
                 children: [
                   // Edge+: the day comes from the day picked on the tab; only
@@ -745,6 +749,8 @@ class _LogFoodSheetState extends State<LogFoodSheet> {
               const SizedBox(height: S.x3),
               Surface(
                 pad: const EdgeInsets.symmetric(horizontal: S.x4),
+                color: p.card2,
+                elevation: 0,
                 child: Column(children: [
                   SetRow(
                     LucideIcons.camera,
@@ -1089,8 +1095,12 @@ class FoodRow extends StatelessWidget {
             Container(
               width: 34,
               height: 34,
-              decoration: BoxDecoration(color: p.card2, borderRadius: R.rSm),
-              child: Icon(LucideIcons.utensils, size: 16, color: p.ink3),
+              // SetRow's tile: a card2 tile vanished on the sheet's card2
+              // inset.
+              decoration: BoxDecoration(
+                  color: p.wash(C.domFood), borderRadius: R.rSm),
+              child: Icon(LucideIcons.utensils,
+                  size: 16, color: p.on(C.domFood)),
             ),
             const SizedBox(width: S.x3),
             Expanded(

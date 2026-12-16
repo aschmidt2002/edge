@@ -296,9 +296,11 @@ class PosterCard extends StatelessWidget {
               // then not used.
               if (_tilesDrawn)
                 Positioned(
+                  left: kPosterColW,
                   right: S.x2,
                   bottom: S.x1,
                   child: Text(kOsmAttribution,
+                      textAlign: TextAlign.right,
                       style: F.over.copyWith(
                           color: C.white.withValues(alpha: .55),
                           letterSpacing: 0)),
@@ -904,7 +906,11 @@ class PosterMap extends CustomPainter implements GuidePlot {
   bool shouldRepaint(covariant PosterMap o) =>
       o.mosaic != mosaic ||
       o.fallback != fallback ||
+      o.pace != pace ||
       o.line != line ||
+      o.casing != casing ||
+      o.start != start ||
+      o.end != end ||
       o.overPhoto != overPhoto;
 }
 

@@ -38,6 +38,7 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/semantics.dart' show CustomSemanticsAction;
 import 'package:flutter/rendering.dart' show RenderAbstractViewport;
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
@@ -156,6 +157,69 @@ class _PressableState extends State<Pressable> {
           ),
         ),
       )),
+    );
+  }
+}
+
+/// ── PANNER ── a drag or pinch that moves content by the finger's travel ──
+///
+/// [Scrubber] maps the finger to a place on a strip; this moves something by
+/// how far the fingers went — a photo inside its frame — and reports a pinch
+/// as a scale since [onStart]. Same contract as the scrubber: the slider role
+/// with [onIncrease]/[onDecrease], so the position can be stepped without a
+/// drag, spoken via [value], plus [actions] for whatever else the gesture
+/// does (zoom). Null [onMove] is an inert wrapper (nothing to move yet).
+class Panner extends StatelessWidget {
+  final VoidCallback? onStart;
+
+  /// Finger travel since the last update, and the pinch scale since
+  /// [onStart] (1 for a one-finger drag).
+  final void Function(Offset delta, double scale)? onMove;
+
+  /// The fingers lifted or the gesture was taken by something else: commit.
+  final VoidCallback? onEnd;
+
+  final String label;
+  final String? value, increasedValue, decreasedValue;
+  final VoidCallback? onIncrease, onDecrease;
+  final Map<CustomSemanticsAction, VoidCallback>? actions;
+  final Widget child;
+
+  const Panner({
+    super.key,
+    required this.label,
+    required this.child,
+    this.onStart,
+    this.onMove,
+    this.onEnd,
+    this.value,
+    this.increasedValue,
+    this.decreasedValue,
+    this.onIncrease,
+    this.onDecrease,
+    this.actions,
+  });
+
+  @override
+  Widget build(BuildContext c) {
+    final move = onMove;
+    if (move == null) return child;
+    return Semantics(
+      label: label,
+      slider: true,
+      value: value,
+      increasedValue: increasedValue,
+      decreasedValue: decreasedValue,
+      onIncrease: onIncrease,
+      onDecrease: onDecrease,
+      customSemanticsActions: actions,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onScaleStart: (_) => onStart?.call(),
+        onScaleUpdate: (e) => move(e.focalPointDelta, e.scale),
+        onScaleEnd: (_) => onEnd?.call(),
+        child: child,
+      ),
     );
   }
 }
@@ -858,6 +922,10 @@ class SignalCard extends StatelessWidget {
   /// showing progress toward its goal without a second card.
   final Widget? trailing;
 
+  /// A figure that can still move (the night is still settling): the value is
+  /// drawn grey, as a provisional ring is.
+  final bool muted;
+
   const SignalCard(
     this.icon,
     this.color,
@@ -868,6 +936,7 @@ class SignalCard extends StatelessWidget {
     this.sub = '',
     this.onTap,
     this.trailing,
+    this.muted = false,
   });
 
   @override
@@ -900,11 +969,14 @@ class SignalCard extends StatelessWidget {
             textBaseline: TextBaseline.alphabetic,
             children: [
               Flexible(
-                child: Text(
-                  value,
-                  style: F.n24.copyWith(color: p.ink),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: AlignmentDirectional.centerStart,
+                  child: Text(
+                    value,
+                    style: F.n24.copyWith(color: muted ? p.ink3 : p.ink),
+                    maxLines: 1,
+                  ),
                 ),
               ),
               if (unit.isNotEmpty) ...[
@@ -1184,8 +1256,10 @@ class _TrendCardState extends State<TrendCard> {
           step: 1 / (w.series.length - 1),
           label: w.label,
           describe: (v) => '',
-          onChanged: (v) => setState(
-              () => _held = (v * (w.series.length - 1)).round()),
+          onChanged: (v) {
+            final slot = (v * (w.series.length - 1)).round();
+            if (slot != _held) setState(() => _held = slot);
+          },
           onEnd: () => setState(() => _held = null),
           child: plot,
         ),
@@ -2384,13 +2458,15 @@ Future<bool> confirmRemove(
 }) async {
   final ok = await showModalBottomSheet<bool>(
     context: c,
+    isScrollControlled: true,
     sheetAnimationStyle: sheetMotion(c),
     backgroundColor: P.of(c).card,
     shape: const RoundedRectangleBorder(
       borderRadius: BorderRadius.vertical(top: Radius.circular(R.xxl)),
     ),
     builder: (s) => SafeArea(
-      child: Padding(
+      child: SingleChildScrollView(
+       child: Padding(
         padding: const EdgeInsets.all(S.x5),
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -2414,10 +2490,72 @@ Future<bool> confirmRemove(
             ),
           ],
         ),
+       ),
       ),
     ),
   );
   return ok == true;
+}
+
+/// A few mutually exclusive choices as equal-width tiles on one row — the
+/// sex picker in onboarding and in Edit profile. Fill, border and weight
+/// say which is picked; [Semantics.selected] says it to a screen reader.
+/// Labels wrap inside their tile rather than pushing the row wider.
+class ChoiceTiles<T> extends StatelessWidget {
+  final List<(T, String)> options;
+  final T? selected;
+  final ValueChanged<T> onPick;
+  final Color color;
+
+  const ChoiceTiles({
+    super.key,
+    required this.options,
+    required this.selected,
+    required this.onPick,
+    this.color = C.green,
+  });
+
+  @override
+  Widget build(BuildContext c) {
+    final p = P.of(c);
+    return IntrinsicHeight(
+      child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        for (var i = 0; i < options.length; i++) ...[
+          if (i > 0) const SizedBox(width: S.x2),
+          Expanded(
+            child: Builder(builder: (_) {
+              final (key, label) = options[i];
+              final on = key == selected;
+              return Semantics(
+                selected: on,
+                child: Pressable(
+                  onTap: () => onPick(key),
+                  semanticLabel: label,
+                  child: Container(
+                    constraints: const BoxConstraints(minHeight: S.tap),
+                    alignment: Alignment.center,
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: S.x2, vertical: S.x2),
+                    decoration: BoxDecoration(
+                      color: on ? p.wash(color) : p.card,
+                      borderRadius: R.rMd,
+                      border: Border.all(color: on ? p.on(color) : p.line),
+                    ),
+                    child: Text(label,
+                        textAlign: TextAlign.center,
+                        style: F.cap.copyWith(
+                            color: on ? p.on(color) : p.ink2,
+                            fontWeight:
+                                on ? FontWeight.w600 : FontWeight.w500)),
+                  ),
+                ),
+              );
+            }),
+          ),
+        ],
+      ]),
+    );
+  }
 }
 
 // ══════════════════ CHROME ══════════════════

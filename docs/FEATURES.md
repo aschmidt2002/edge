@@ -9,6 +9,9 @@ Everything below is computed and stored on your phone.
   and beat timing, stored and shown). Feeding it into recovery and strain is planned.
 - **Oura Ring:** experimental. Pairs and syncs the ring's history to the phone; that
   history is stored but doesn't feed any score yet.
+- **Polar Loop:** experimental, off by default. Syncs 24/7 heart rate, steps and the
+  band's own sleep over Polar's file protocol. It talks to one phone at a time and
+  needs a factory reset to go back to the Polar app.
 - **Being built:** Garmin, Pebble, Colmi, Ultrahuman, Mi Band and more. The pairing
   screen marks these **Experimental**. They can pair and store what they send, but none
   of it becomes a number in the app until the decoding is confirmed on a real device.
@@ -66,7 +69,7 @@ control to tap, on your own data. Start one from **Profile** > **Help**. See
   [Sync Data](../guides/IOS_SHORTCUTS.md) for on-demand or scheduled sync
 - A smart alarm that buzzes the device on a weekly repeating schedule, with a wake
   window that catches you in light sleep
-- Languages: English, German, Spanish, French, Hindi, Russian and Chinese
+- Languages: English, German, Spanish, French, Hindi, Portuguese (Brazil), Russian, Thai and Chinese
 
 ## Known limits
 

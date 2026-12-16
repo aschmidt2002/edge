@@ -294,6 +294,19 @@ void main() {
       expect(d.regressions, 1);
     });
 
+    test('interleaved record types each keep their own run (no false reboot)',
+        () {
+      final d = CounterRegressionDetector();
+      // 1 Hz run (type 24) at 20725849.. interleaved with a v26 run (type 26)
+      // that sits lower; one shared "last" would flag every record.
+      for (var i = 0; i < 5; i++) {
+        expect(d.feed(20725900 + i, kind: 24), isFalse);
+        expect(d.feed(20725849 + i, kind: 26), isFalse);
+      }
+      expect(d.regressions, 0);
+      expect(d.feed(3, kind: 26), isTrue); // a real drop still trips
+    });
+
     test('first feed after construction with no seed never trips', () {
       final d = CounterRegressionDetector();
       expect(d.feed(0), isFalse);
@@ -1074,6 +1087,16 @@ void main() {
     }
     for (final c in [null, 0, 6, 14, 133]) {
       expect(isLinkAuthRefusal(c), isFalse, reason: '$c');
+    }
+  });
+  test('registrationAuthRetryDelay: retries a refused key twice, then stops', () {
+    expect(registrationAuthRetryDelay(retry: 0, code: 15), isNotNull);
+    expect(registrationAuthRetryDelay(retry: 1, code: 5), isNotNull);
+    expect(registrationAuthRetryDelay(retry: kRegistrationAuthRetries, code: 15),
+        isNull);
+    // Not a key refusal: no retry, whatever the count.
+    for (final c in [null, 0, 6, 14, 133]) {
+      expect(registrationAuthRetryDelay(retry: 0, code: c), isNull, reason: '$c');
     }
   });
 }

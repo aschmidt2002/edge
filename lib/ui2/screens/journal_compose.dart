@@ -9,6 +9,7 @@
 // the ceiling exists so one mis-tap cannot enter forty coffees and dominate
 // every correlation that field appears in for months.
 
+import '../../l10n/date_text.dart';
 import '../../l10n/display_text.dart';
 import 'dart:async';
 
@@ -26,6 +27,7 @@ import '../../data/journal_fields.dart';
 import '../../data/local_repository.dart';
 import '../../l10n/app_localizations.dart';
 import '../../state/app_state.dart';
+import '../../state/prefs.dart';
 import '../../state/units_controller.dart';
 import '../ui2.dart';
 import 'coach.dart' show coachReady;
@@ -50,7 +52,12 @@ class JournalCompose extends StatefulWidget {
 }
 
 class _JournalComposeState extends State<JournalCompose> {
-  late final String _date = widget.date ?? todayLabel();
+  // One clock read, so the two labels cannot straddle midnight.
+  final DateTime _now = DateTime.now();
+  late final String _date = widget.date ?? logDayLabel(_now, Prefs.logDayRollover);
+  // water, caffeine and alcohol stay on the calendar day (see settings copy)
+  late final String _intakeDay = widget.date ?? dayLabelOf(_now);
+  static const _intakeKeys = {'water_ml', 'caffeine_mg', 'alcohol_units'};
   final _note = TextEditingController();
 
   List<JournalFieldSpec> _specs = const [];
@@ -59,6 +66,7 @@ class _JournalComposeState extends State<JournalCompose> {
   // What [_load] read, so [_save] writes only what the user changed here.
   Map<String, JournalMetricValue> _loadedValues = const {};
   Set<String> _loadedTags = const {};
+  String _loadedNote = '';
   bool _loading = true;
   bool _loadFailed = false;
   bool _saving = false;
@@ -66,11 +74,16 @@ class _JournalComposeState extends State<JournalCompose> {
   @override
   void initState() {
     super.initState();
+    _note.addListener(_noteChanged);
     _load();
   }
 
+  // rebuilds the PopScope so typing only in the note still arms the discard guard
+  void _noteChanged() => setState(() {});
+
   @override
   void dispose() {
+    _note.removeListener(_noteChanged);
     _note.dispose();
     super.dispose();
   }
@@ -82,11 +95,20 @@ class _JournalComposeState extends State<JournalCompose> {
       return;
     }
     final List<JournalFieldSpec> specs;
-    final Map<String, JournalMetricValue> values;
+    Map<String, JournalMetricValue> values;
     final List<Map<String, dynamic>> entries;
     try {
       specs = await repo.getJournalFields();
       values = await repo.getJournalMetrics(_date);
+      if (_intakeDay != _date) {
+        final intake = await repo.getJournalMetrics(_intakeDay);
+        values = {
+          for (final e in values.entries)
+            if (!_intakeKeys.contains(e.key)) e.key: e.value,
+          for (final e in intake.entries)
+            if (_intakeKeys.contains(e.key)) e.key: e.value,
+        };
+      }
       entries = await repo.getJournal(range: '30d');
     } catch (_) {
       // A locked or swapped-out database used to leave the form on its
@@ -111,6 +133,7 @@ class _JournalComposeState extends State<JournalCompose> {
       _tags = {...?(today?['tags'] as List?)?.map((t) => t.toString())};
       _loadedTags = {..._tags};
       _note.text = (today?['note'] as String?) ?? '';
+      _loadedNote = _note.text;
       _loading = false;
       _loadFailed = false;
     });
@@ -146,8 +169,8 @@ class _JournalComposeState extends State<JournalCompose> {
       final l = AppLocalizations.of(context);
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-            content: Text(l?.journalComposeNotReady ??
-                'Not ready yet — open the app first.')),
+            content: Text(l?.journalComposeSaveFailed ??
+                'Could not save it — check storage and retry.')),
       );
       return;
     }
@@ -272,17 +295,21 @@ class _JournalComposeState extends State<JournalCompose> {
     // water, a moment tag) writes the same day while this screen is open.
     // Re-read and lay only this screen's own edits over it, or Save puts the
     // snapshot from when the screen opened back and the tap is lost.
-    await repo.editJournalMetrics(_date, (metrics) {
-      for (final k in {..._loadedValues.keys, ..._values.keys}) {
-        final v = _values[k];
-        if (v == _loadedValues[k]) continue;
-        if (v == null) {
-          metrics.remove(k);
-        } else {
-          metrics[k] = v;
+    for (final intake in [false, true]) {
+      if (intake && _intakeDay == _date) break;
+      await repo.editJournalMetrics(intake ? _intakeDay : _date, (metrics) {
+        for (final k in {..._loadedValues.keys, ..._values.keys}) {
+          if (_intakeKeys.contains(k) != intake && _intakeDay != _date) continue;
+          final v = _values[k];
+          if (v == _loadedValues[k]) continue;
+          if (v == null) {
+            metrics.remove(k);
+          } else {
+            metrics[k] = v;
+          }
         }
-      }
-    });
+      });
+    }
     final tags = <String>{};
     for (final e in await repo.getJournal(range: '30d')) {
       if (e['date'] == _date) {
@@ -296,17 +323,46 @@ class _JournalComposeState extends State<JournalCompose> {
     BriefingStore.markJournalDone(_date);
   }
 
+  bool get _dirty =>
+      _values.length != _loadedValues.length ||
+      _values.entries.any((e) => _loadedValues[e.key] != e.value) ||
+      _tags.length != _loadedTags.length ||
+      !_tags.containsAll(_loadedTags) ||
+      _note.text != _loadedNote;
+
   @override
   Widget build(BuildContext c) {
     final p = P.of(c);
     final l = AppLocalizations.of(c);
-    return Scaffold(
+    return PopScope(
+      canPop: !_dirty || _saving,
+      onPopInvokedWithResult: (didPop, _) async {
+        if (didPop) return;
+        final discard = await showDialog<bool>(
+          context: c,
+          builder: (dc) => AlertDialog(
+            title: Text(l?.journalComposeDiscardTitle ?? 'Discard this entry?'),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dc, false),
+                child: Text(l?.actionCancel ?? 'Cancel'),
+              ),
+              TextButton(
+                onPressed: () => Navigator.pop(dc, true),
+                child: Text(l?.activityDiscard ?? 'Discard'),
+              ),
+            ],
+          ),
+        );
+        if (discard == true && c.mounted) Navigator.of(c).pop();
+      },
+      child: Scaffold(
       backgroundColor: p.bg,
       body: SafeArea(
         child: Column(
           children: [
             NavBar(l?.journalComposeTitle ?? 'Journal',
-                sub: _date, onBack: () => Navigator.of(c).pop()),
+                sub: displayDay(_date, l), onBack: () => Navigator.of(c).maybePop()),
             Expanded(
               child: _loading
                   ? const Center(child: CircularProgressIndicator())
@@ -358,7 +414,9 @@ class _JournalComposeState extends State<JournalCompose> {
                                       !(widget.evening &&
                                           (s.key == 'mood_morning' ||
                                               (s.key == 'sleep_quality' &&
-                                                  !widget.askSleep))),
+                                                  !widget.askSleep))) &&
+                                      (_intakeDay == _date ||
+                                          !_intakeKeys.contains(s.key)),
                                 ))
                                   // MT-03 — weight is TYPED, not stepped. On a
                                   // 0.1 kg step a stepper is 700 taps from
@@ -409,6 +467,29 @@ class _JournalComposeState extends State<JournalCompose> {
                             ),
                           ),
                         ),
+                        if (_intakeDay != _date)
+                          // Intake lives on the calendar day, not the log day.
+                          Section(
+                            displayDay(_intakeDay, l),
+                            Surface(
+                              pad: const EdgeInsets.symmetric(horizontal: S.x4),
+                              child: Column(
+                                children: [
+                                  for (final s in _specs
+                                      .where((s) => _intakeKeys.contains(s.key)))
+                                    FieldStepper(
+                                      spec: s,
+                                      value: _values[s.key]?.value,
+                                      atMin: _values[s.key]?.atMinuteOfDay,
+                                      onChanged: (v) => _set(s.key, v),
+                                      onTime: s.hasTime
+                                          ? () => _setTime(s.key)
+                                          : null,
+                                    ),
+                                ],
+                              ),
+                            ),
+                          ),
                         Section(
                           // Same English text as day_timeline's section — key
                           // shared across the two files, not duplicated.
@@ -479,7 +560,7 @@ class _JournalComposeState extends State<JournalCompose> {
           ],
         ),
       ),
-    );
+    ));
   }
 }
 
@@ -614,6 +695,7 @@ class FieldStepper extends StatelessWidget {
     final p = P.of(c);
     final l = AppLocalizations.of(c);
     final v = value;
+    final fieldName = spec.custom ? spec.label : uiText(c, spec.label);
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: S.x2),
       child: Row(
@@ -653,6 +735,7 @@ class FieldStepper extends StatelessWidget {
             ),
           ),
           _Step(
+            field: fieldName,
             icon: LucideIcons.minus,
             // Enabled AT zero on purpose: zero is a logged "none today" and
             // the step down from it is back to absence. Disabling it there
@@ -666,6 +749,7 @@ class FieldStepper extends StatelessWidget {
           ),
           const SizedBox(width: S.x2),
           _Step(
+            field: fieldName,
             icon: LucideIcons.plus,
             enabled: v == null || v < spec.max,
             onTap: () =>
@@ -678,7 +762,13 @@ class FieldStepper extends StatelessWidget {
 }
 
 class _Step extends StatelessWidget {
-  const _Step({required this.icon, required this.enabled, required this.onTap});
+  const _Step({
+    required this.icon,
+    required this.enabled,
+    required this.onTap,
+    required this.field,
+  });
+  final String field;
   final IconData icon;
   final bool enabled;
   final VoidCallback onTap;
@@ -688,9 +778,9 @@ class _Step extends StatelessWidget {
     final p = P.of(c);
     final l = AppLocalizations.of(c);
     return Pressable(
-      semanticLabel: icon == LucideIcons.plus
+      semanticLabel: '${icon == LucideIcons.plus
           ? (l?.journalComposeIncrease ?? 'Increase')
-          : (l?.journalComposeDecrease ?? 'Decrease'),
+          : (l?.journalComposeDecrease ?? 'Decrease')}, $field',
       onTap: enabled ? onTap : null,
       child: Container(
         width: 32,
@@ -713,8 +803,12 @@ class OsTextField extends StatelessWidget {
     this.hint = '',
     this.lines = 1,
     this.keyboard,
+    this.fieldKey,
   });
 
+  /// Keys the drawn field box, which is then one guide unit (a Help guide can
+  /// point at the field itself, not its label).
+  final Key? fieldKey;
   final TextEditingController controller;
   final String label;
   final String hint;
@@ -729,7 +823,7 @@ class OsTextField extends StatelessWidget {
       children: [
         Text(label.toUpperCase(), style: F.over.copyWith(color: p.ink3)),
         const SizedBox(height: S.x2),
-        Container(
+        _guided(Container(
           padding: const EdgeInsets.symmetric(horizontal: S.x3, vertical: S.x2),
           decoration: BoxDecoration(
             color: p.card,
@@ -761,10 +855,12 @@ class OsTextField extends StatelessWidget {
               ),
             ),
           ),
-        ),
+        )),
       ],
     );
   }
+
+  Widget _guided(Widget field) => fieldKey == null ? field : GuideBox(key: fieldKey, child: field);
 }
 
 // ══════════════════════════ MT-03 · WEIGHT ══════════════════════════
@@ -1011,6 +1107,7 @@ class _WeightTrend extends StatefulWidget {
 }
 
 class _WeightTrendState extends State<_WeightTrend> {
+  bool _failed = false;
   Map<String, double> _byDay = const {};
   bool _loading = true;
 
@@ -1047,9 +1144,15 @@ class _WeightTrendState extends State<_WeightTrend> {
         // would read it as UTC midnight.
         _byDay = weightByDay(rows, scale, fromMs: start.millisecondsSinceEpoch);
         _loading = false;
+        _failed = false;
       });
     } catch (_) {
-      if (mounted) setState(() => _loading = false);
+      if (mounted) {
+        setState(() {
+          _loading = false;
+          _failed = true;
+        });
+      }
     }
   }
 
@@ -1065,6 +1168,25 @@ class _WeightTrendState extends State<_WeightTrend> {
     }
     final p = P.of(c);
     final u = unitsOf(c);
+    if (_failed) {
+      return detailScaffold(c, title, [
+        const SizedBox(height: S.x2),
+        StatusCard(
+          l?.wellnessLoadFailedTitle ?? 'This could not be read',
+          l?.homeLoadFailedBody ??
+              'The stored day failed to load. Nothing was deleted.',
+          fix: l?.homeTryAgain ?? 'Try again',
+          icon: LucideIcons.databaseZap,
+          onFix: () {
+            setState(() {
+              _loading = true;
+              _failed = false;
+            });
+            _load();
+          },
+        ),
+      ]);
+    }
     final trend = weightTrendEwma(_byDay);
     if (trend.length < 2) {
       return detailScaffold(c, title, [
@@ -1106,7 +1228,7 @@ class _WeightTrendState extends State<_WeightTrend> {
           unit: u?.isImperial == true ? 'lb' : 'kg',
           height: 140,
           yAxis: axis,
-          xLabels: [days.first, days.last],
+          xLabels: [displayDay(days.first, l), displayDay(days.last, l)],
           footnote: l?.journalComposeTrendFootnote ??
               'Entered by you or your scale. Days with no entry are left empty.',
           series: vals,
@@ -1190,6 +1312,8 @@ class _JournalAiSheetState extends State<_JournalAiSheet> {
   Future<void> _send() async {
     final text = _input.text.trim();
     if (text.isEmpty || _busy) return;
+    final failed = AppLocalizations.of(context)?.journalAiFailed ??
+        'The assistant did not answer. Try again.';
     setState(() {
       _turns.add((fromUser: true, text: text));
       _input.clear();
@@ -1201,7 +1325,8 @@ class _JournalAiSheetState extends State<_JournalAiSheet> {
       if (!mounted) return;
       setState(() {
         if (turn.reply.isEmpty) {
-          _error = 'the assistant sent no reply';
+          _error = failed;
+          _input.text = text;
         } else {
           _turns.add((fromUser: false, text: turn.reply));
         }
@@ -1210,10 +1335,12 @@ class _JournalAiSheetState extends State<_JournalAiSheet> {
       });
     } catch (e) {
       if (!mounted) return;
-      // Not fabricated: a failed turn shows the real error, not a canned
-      // reply pretending the model answered.
+      // No canned reply pretending the model answered; the raw error stays in
+      // the log and the user gets their text back to resend.
+      debugPrint('journal ai: $e');
       setState(() {
-        _error = e.toString();
+        _error = failed;
+        _input.text = text;
         _busy = false;
       });
     }
@@ -1318,7 +1445,11 @@ class _JournalAiSheetState extends State<_JournalAiSheet> {
               if (_error != null)
                 Padding(
                   padding: const EdgeInsets.fromLTRB(S.x4, 0, S.x4, S.x2),
-                  child: Text(_error!, style: F.over.copyWith(color: C.red)),
+                  child: Semantics(
+                    liveRegion: true,
+                    child: Text(_error!,
+                        style: F.cap.copyWith(color: p.on(C.red))),
+                  ),
                 ),
               Padding(
                 padding: const EdgeInsets.fromLTRB(S.x4, 0, S.x4, S.x2),

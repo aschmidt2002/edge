@@ -6,6 +6,7 @@
 // should import its parts individually.
 
 export 'app_shell.dart';
+export 'baseline_gauge.dart';
 export 'charts.dart';
 export 'community_links.dart';
 export 'grammar.dart';
@@ -21,3 +22,4 @@ export 'spiral_ring.dart';
 export 'tab_header.dart';
 export 'theme.dart';
 export 'trend.dart';
+export 'whats_new.dart';

@@ -5,6 +5,7 @@
 // the production repository returns (the same keys test/wearable_screens_wiring_ test.dart relies on). Nothing is stubbed in the code under test.
 //
 // Not a test file (no _test suffix).
+import 'package:openstrap_edge/state/clock_format.dart';
 import 'package:openstrap_edge/coach/coach_config.dart';
 import 'dart:convert'; import 'package:flutter/material.dart'; import 'package:flutter_test/flutter_test.dart';
 import 'package:openstrap_edge/app.dart' show AppMainShell; import 'package:openstrap_edge/data/day_label.dart';
@@ -38,6 +39,8 @@ class GuideFakeRepo extends LocalRepository {
   Future<Map<String, dynamic>> getChart(String metric, {int? from, int? to, Set<String> signals = const {}}) async => const {'points': []};
   // Edge+: Nutrition is a tab, and it reads the day's water.
   @override Future<Map<String, JournalMetricValue>> getJournalMetrics(String date) async => const {};
+  // Read by For you's Time in zones card under Settings › Vitals only.
+  @override Future<List<int>?> getDayZoneMinutes(String date) async => null;
   @override Future<Map<String, dynamic>> getDayTimeline(String date) async => const {}; @override
   Future<Map<String, dynamic>> getDayNaps(String date) async => const {'naps': [], 'nap_min': 0}; @override
   Future<List<Map<String, dynamic>>> sleepWindows({int days = 60, String? before}) async => const []; @override
@@ -99,7 +102,7 @@ Future<LiveGuideApp> pumpLiveGuideApp( WidgetTester t, { Widget? home, Locale lo
   final app = LiveGuideApp(state, guideRunner, runner?.navigatorKey ?? key); addTearDown(app.dispose);
   await t.pumpWidget(MultiProvider( providers: [ if (coachConfig != null) ChangeNotifierProvider<CoachConfig>.value(value: coachConfig), ChangeNotifierProvider<AppState>.value(value: state),
       ChangeNotifierProvider<LocaleController>(create: (_) => LocaleController.seed(locale.languageCode)),
-      ChangeNotifierProvider<UnitsController>(create: (_) => UnitsController.seed(UnitSystem.metric)), ChangeNotifierProvider<ThemeController>.value( value: ThemeController.seed(
+      ChangeNotifierProvider<UnitsController>(create: (_) => UnitsController.seed(UnitSystem.metric)), ChangeNotifierProvider<ClockFormatController>(create: (_) { addTearDown(ClockFormatController.debugReset); return ClockFormatController.seed(ClockFormat.system); }), ChangeNotifierProvider<ThemeController>.value( value: ThemeController.seed(
             brightness == Brightness.dark ? AppThemeChoice.dark : AppThemeChoice.light, brightness)), ChangeNotifierProvider<GuideRunner>.value(value: guideRunner), ],
     child: GuideDimScope(controller: guideRunner.dim, child: RepaintBoundary( key: captureKey,
       child: MaterialApp(scrollBehavior: const GuideScrollBehavior(), navigatorKey: app.navigatorKey,

@@ -108,20 +108,27 @@ class _ReportIssueScreenState extends State<ReportIssueScreen> {
     try {
       // Too big even with 1 day of second-by-second data: 413, which points
       // to Share locally.
-      final r = await collectReport(context.read<AppState>(), draft,
+      final r = await prepareReportUpload(context.read<AppState>(), draft,
           onStage: (st) => _setStep(_stageText(l, st)),
+          onSealing: () => _setStep(l.reportStageEncrypting),
           maxBytes:
               draft.includeDatabase ? kReportMaxBytesWithDb : kReportMaxBytes);
-      files.add(r.zip);
-      _setStep(l.reportStageEncrypting);
-      final blob = await sealReport(r.zip);
-      files.add(blob);
-      final mb = blob.lengthSync() / (1024 * 1024);
+      files.add(r.blob);
+      final mb = r.blob.lengthSync() / (1024 * 1024);
       _setStep(l.reportStageUploading(
           mb >= 10 ? '${mb.round()}' : mb.toStringAsFixed(1)));
-      final sent = await sendReport(reportServerMeta(draft, r.meta), blob);
-      if (mounted) setState(() => _sent = sent);
-      await _reload();
+      final sent = await sendReport(reportServerMeta(draft, r.meta), r.blob);
+      if (mounted) {
+        // contact stays; the ID card and My reports keep the reference
+        if (_title.text.trim() == draft.title) _title.clear();
+        if (_body.text.trim() == draft.description) _body.clear();
+        setState(() {
+          _sent = sent;
+          _shot = null;
+          _db = false;
+        });
+      }
+      await _reload().catchError((_) {}); // sent already, a failed list read is not a failed send
     } on ReportSendError catch (e) {
       unawaited(FileLog.write('[report] create ticket failed: $e'));
       if (mounted) {
@@ -221,20 +228,28 @@ class _ReportIssueScreenState extends State<ReportIssueScreen> {
       };
 
   Widget _field(BuildContext c, TextEditingController ctl, String label,
-      String hint, {int lines = 1, int? max}) {
+      String hint, {int lines = 1, int? max, String? error}) {
     final p = P.of(c);
     return Padding(
       padding: const EdgeInsets.only(bottom: S.x4),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Text(label, style: F.over.copyWith(color: p.ink3)),
-        TextField(
+        ExcludeSemantics(
+            child: Text(label, style: F.over.copyWith(color: p.ink3))),
+        Semantics(
+          label: label,
+          child: TextField(
           controller: ctl,
+          onChanged: (_) {
+            if (_error == -1) setState(() => _error = null);
+          },
           minLines: lines,
           maxLines: lines == 1 ? 1 : null,
           maxLength: max,
           style: F.body.copyWith(color: p.ink),
           decoration: InputDecoration(
             hintText: hint,
+            errorText: error,
+            errorStyle: F.cap.copyWith(color: p.on(C.red)),
             hintStyle: F.body.copyWith(color: p.ink3),
             isDense: true,
             counterText: '',
@@ -244,7 +259,7 @@ class _ReportIssueScreenState extends State<ReportIssueScreen> {
             focusedBorder: UnderlineInputBorder(
                 borderSide: BorderSide(color: p.on(C.green))),
           ),
-        ),
+        )),
       ]),
     );
   }
@@ -294,7 +309,7 @@ class _ReportIssueScreenState extends State<ReportIssueScreen> {
                 ]),
                 const SizedBox(height: S.x5),
                 _field(c, _title, l.reportTitleLabel, l.reportTitleHint,
-                    max: 120),
+                    max: 120, error: err == -1 ? l.reportNeedTitle : null),
                 _field(c, _body, l.reportDescriptionLabel,
                     l.reportDescriptionHint,
                     lines: 4, max: 4000),
@@ -346,6 +361,37 @@ class _ReportIssueScreenState extends State<ReportIssueScreen> {
                 const SizedBox(height: S.x2),
                 Text(l.reportIncludedNote,
                     style: F.cap.copyWith(color: p.ink2, height: 1.5)),
+                if (sent != null) ...[
+                  const SizedBox(height: S.x5),
+                  StatusCard(l.reportSentTitle, l.reportSentBody(sent.id),
+                      icon: LucideIcons.check,
+                      fix: l.reportCopyId,
+                      onFix: () async {
+                        final messenger = ScaffoldMessenger.of(c);
+                        await Clipboard.setData(ClipboardData(text: sent.id));
+                        HapticFeedback.selectionClick();
+                        messenger.showSnackBar(
+                            SnackBar(content: Text(l.reportIdCopied(sent.id))));
+                      }),
+                ],
+                if (err != null && err != -1) ...[
+                  const SizedBox(height: S.x5),
+                  StatusCard(
+                      err == -2 ? l.reportSaveFailedTitle : l.reportNotSentTitle,
+                      err == -2 ? l.reportSaveFailedBody : _why(l, err),
+                      icon: LucideIcons.triangleAlert,
+                      fix: err == -2
+                              ? l.reportSaveRetry
+                              : err == 507 && _errDb
+                                  ? l.reportSendWithoutDb
+                                  : l.reportSaveInstead,
+                      onFix: err == 507 && _errDb
+                              ? () {
+                                  setState(() => _db = false);
+                                  _send();
+                                }
+                              : _save),
+                ],
                 const SizedBox(height: S.x5),
                 Opacity(
                   opacity: _full ? 0.4 : 1,
@@ -369,41 +415,6 @@ class _ReportIssueScreenState extends State<ReportIssueScreen> {
                     soft: true,
                     busy: _step != null && !_ticketBusy,
                     onTap: _busy ? null : _save),
-                if (sent != null) ...[
-                  const SizedBox(height: S.x5),
-                  StatusCard(l.reportSentTitle, l.reportSentBody(sent.id),
-                      icon: LucideIcons.check,
-                      fix: l.reportCopyId,
-                      onFix: () async {
-                        final messenger = ScaffoldMessenger.of(c);
-                        await Clipboard.setData(ClipboardData(text: sent.id));
-                        HapticFeedback.selectionClick();
-                        messenger.showSnackBar(
-                            SnackBar(content: Text(l.reportIdCopied(sent.id))));
-                      }),
-                ],
-                if (err != null) ...[
-                  const SizedBox(height: S.x5),
-                  StatusCard(
-                      err == -2 ? l.reportSaveFailedTitle : l.reportNotSentTitle,
-                      err == -2 ? l.reportSaveFailedBody : _why(l, err),
-                      icon: LucideIcons.triangleAlert,
-                      fix: err == -1
-                          ? ''
-                          : err == -2
-                              ? l.reportSaveRetry
-                              : err == 507 && _errDb
-                                  ? l.reportSendWithoutDb
-                                  : l.reportSaveInstead,
-                      onFix: err == -1
-                          ? null
-                          : err == 507 && _errDb
-                              ? () {
-                                  setState(() => _db = false);
-                                  _send();
-                                }
-                              : _save),
-                ],
                 if (_reports.isNotEmpty) ...[
                   const SizedBox(height: S.x5),
                   settingsGroup(c, l.reportMyReportsGroup, [

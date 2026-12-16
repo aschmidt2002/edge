@@ -30,6 +30,7 @@ import '../../ai/nightly_sweep.dart';
 import '../../data/local_repository.dart';
 import '../../l10n/app_localizations.dart';
 import '../../l10n/sweep_text.dart';
+import '../../state/vitals_only.dart';
 import '../ui2.dart';
 import 'day_timeline.dart' show DayTimelineScreen;
 import 'home_screen.dart' show go, repoOf;
@@ -67,16 +68,20 @@ class WhatChangedData {
       {String? want}) async {
     final days = await repo.availableDays();
     final today = await repo.getToday();
+    final scores = !VitalsOnlyMode.instance.on;
     final day = pickDay(
         days, want, (today['status'] as Map?)?['today_day']?.toString());
-    if (day == null) return WhatChangedData(days: days, grid: await loadGridRows(repo));
+    if (day == null) {
+      return WhatChangedData(
+          days: days, grid: await loadGridRows(repo, scores: scores));
+    }
 
     // The sweep, run FOR THAT DAY. `collectSweepSeries` takes the moment to
     // read as, and treats every stored day before it as the history — so a day
     // in the past is swept against what was known then, not against everything
     // that has happened since.
     final at = DateTime.tryParse(day) ?? DateTime.now();
-    final series = await collectSweepSeries(repo, at);
+    final series = await collectSweepSeries(repo, at, scores: scores);
     var longest = 0;
     for (final s in series) {
       if (s.history.length > longest) longest = s.history.length;
@@ -85,7 +90,7 @@ class WhatChangedData {
       day: day,
       days: days,
       findings: sweepFindings(series),
-      grid: await loadGridRows(repo, asOf: at),
+      grid: await loadGridRows(repo, asOf: at, scores: scores),
       longestHistory: longest,
       hadToday: series.isNotEmpty,
     );
@@ -105,6 +110,7 @@ class WhatChangedScreen extends StatefulWidget {
 class _WhatChangedScreenState extends State<WhatChangedScreen> {
   WhatChangedData? _d;
   bool _loading = true;
+  bool _failed = false;
   String? _day;
   // A quick second tap on the day stepper starts a second load; the first
   // can finish last and must not paint the old day under the new label.
@@ -120,10 +126,31 @@ class _WhatChangedScreenState extends State<WhatChangedScreen> {
       return;
     }
     WidgetsBinding.instance.addPostFrameCallback((_) => _load());
+    // The findings are filtered by the mode at load: a flip while this screen
+    // sits in the stack must not leave score findings on it.
+    VitalsOnlyMode.instance.addListener(_modeChanged);
+  }
+
+  @override
+  void dispose() {
+    VitalsOnlyMode.instance.removeListener(_modeChanged);
+    super.dispose();
+  }
+
+  void _modeChanged() {
+    if (!mounted) return;
+    // The old result was filtered for the other mode: drop it first, so a
+    // failed reload shows nothing rather than score findings in Vitals only.
+    setState(() {
+      _d = null;
+      _loading = true;
+    });
+    _load();
   }
 
   Future<void> _load() async {
     final token = ++_loadToken;
+    _failed = false;
     final repo = repoOf(context);
     if (repo == null) {
       if (mounted) setState(() => _loading = false);
@@ -135,7 +162,9 @@ class _WhatChangedScreenState extends State<WhatChangedScreen> {
         setState(() => (_d = d, _loading = false));
       }
     } catch (_) {
-      if (mounted && token == _loadToken) setState(() => _loading = false);
+      if (mounted && token == _loadToken) {
+        setState(() => (_d = null, _loading = false, _failed = true));
+      }
     }
   }
 
@@ -158,7 +187,20 @@ class _WhatChangedScreenState extends State<WhatChangedScreen> {
       if (_loading) ...[
         const SizedBox(height: S.x8),
         const Center(child: CircularProgressIndicator()),
-      ] else
+      ] else if (_failed)
+        StatusCard(
+          l?.wellnessLoadFailedTitle ?? 'This could not be read',
+          l?.wellnessLoadFailedBody ??
+              'Reading your stored data failed. Nothing was deleted, this is '
+                  'a read that went wrong, not missing data.',
+          fix: l?.homeTryAgain ?? 'Try again',
+          icon: LucideIcons.databaseZap,
+          onFix: () {
+            setState(() => _loading = true);
+            _load();
+          },
+        )
+      else
         ...whatChangedBody(c, d),
     ]);
   }
@@ -218,12 +260,6 @@ List<Widget> whatChangedBody(BuildContext c, WhatChangedData d) {
           ),
         ),
       ],
-      const SizedBox(height: S.x3),
-      Text(
-        l?.whatChangedMethodologyNote ??
-            'Compared with your own recent days, in your own units, with the window shown. Nothing here is a cause or a diagnosis.',
-        style: F.over.copyWith(color: p.ink3, height: 1.5),
-      ),
     ],
     if (d.day != null) ...[
       const SizedBox(height: S.x4),
