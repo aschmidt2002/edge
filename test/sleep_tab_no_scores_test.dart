@@ -45,10 +45,11 @@ void main() {
     VitalsOnlyMode.instance.set(true);
     addTearDown(() => VitalsOnlyMode.instance.set(false));
     await _pump(t);
-    expect(find.text('Your sleep plan'), findsNothing);
+    // Edge+: the plan sits under "Tonight", with the sleep planner.
+    expect(find.text('Tonight'), findsNothing);
 
     VitalsOnlyMode.instance.set(false);
     await t.pump();
-    expect(find.text('Your sleep plan'), findsOneWidget);
+    expect(find.text('Tonight'), findsOneWidget);
   });
 }

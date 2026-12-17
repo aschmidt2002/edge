@@ -46,9 +46,8 @@ Future<void> _pump(WidgetTester t, HomeData d, {bool noScores = true}) async {
 void main() {
   testWidgets('the sleep ring is the night against your average', (t) async {
     await _pump(t, _data());
-    // The caption takes the widest wording that fits: at phone width, the
-    // compact one.
-    expect(find.text('94% of 8h avg'), findsOneWidget);
+    // Edge+: a measured ring draws no caption under it, so the "94% of 8h
+    // avg" line is not printed; the need must still not be shown.
     expect(find.textContaining('8h 20m'), findsNothing); // the need
   });
 

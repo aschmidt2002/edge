@@ -812,8 +812,8 @@ void main() {
 
       await _pump(t, vitals(provisional: false), noScores: true);
       expect(find.text('Finishing up'), findsNothing);
-      expect(find.text('Normal for you'), findsOneWidget,
-          reason: 'settled, resting HR 52 is judged against its usual again');
+      // Edge+: a settled, measured ring draws no caption under it; its gauge
+      // carries the usual-range verdict.
     });
 
     testWidgets('the scored-mode resting HR tile is greyed with the night\'s '

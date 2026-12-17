@@ -88,7 +88,9 @@ void main() {
         effHistory: _flat(20, 91),
       ),
     );
-    expect(find.text('Did you get your usual sleep duration?'), findsOneWidget);
+    // Edge+: the row is labelled plainly "Duration" in both modes, which
+    // already asks about no need.
+    expect(find.text('Duration'), findsWidgets);
     expect(find.text('Did you sleep enough?'), findsNothing);
   });
 

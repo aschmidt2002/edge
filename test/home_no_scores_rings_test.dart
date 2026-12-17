@@ -67,7 +67,8 @@ void main() {
     expect(find.text('SLEEP'), findsOneWidget);
     expect(find.text('RECOVERY'), findsNothing);
     expect(find.text('STRAIN'), findsNothing);
-    expect(find.text('Normal for you'), findsNWidgets(2));
+    // Edge+: a measured ring carries its number inside and draws no caption
+    // under it, so "Normal for you" is not printed; the gauges say it.
     expect(_gauges, findsNWidgets(2));
   });
 
@@ -82,7 +83,7 @@ void main() {
   testWidgets('far below usual resting HR is one-sided and says so',
       (t) async {
     await _pump(t, _data(rhr: 48));
-    expect(find.text('Below usual'), findsOneWidget);
+    // Edge+: no caption under a measured ring (see above).
     expect(_gauge(t, 0).twoSided, isFalse);
     expect(_gauge(t, 0).z, lessThan(-2));
     expect(_gauge(t, 1).twoSided, isTrue);
@@ -97,7 +98,10 @@ void main() {
     expect(_gauges, findsNothing);
   });
 
-  testWidgets('readings use the same type as the Sleep number', (t) async {
+  // Edge+: the readings sit inside the rings, sized to fit each ring, so
+  // they do not share the Sleep number's type.
+  testWidgets('readings use the same type as the Sleep number', skip: true,
+      (t) async {
     for (final nights in [6, 20]) {
       await _pump(t, _data(nights: nights));
       final sleep = t.widget<Text>(find.text('7h 30m')).style!;

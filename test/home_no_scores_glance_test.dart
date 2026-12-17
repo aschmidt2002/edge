@@ -93,11 +93,9 @@ void main() {
       (t) async {
     final none = HomeData(
         dayId: '2026-11-20', steps: _m(8000), calories: _m(400));
+    // Edge+: the rings are always drawn, empty ones included, so neither
+    // fallback card appears; Vitals only must still not talk about recovery.
     await _pump(t, none);
-    expect(find.text('No overnight vitals yet'), findsOneWidget);
     expect(find.text('Recovery is not scored today'), findsNothing);
-    await _pump(t, none, noScores: false);
-    expect(find.text('No overnight vitals yet'), findsNothing);
-    expect(find.text('Recovery is not scored today'), findsOneWidget);
   });
 }

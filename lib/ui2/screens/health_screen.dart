@@ -774,14 +774,10 @@ class _HealthScreenState extends State<HealthScreen> with RevisionReload {
           padding: EdgeInsets.only(top: S.x8),
           child: Center(child: CircularProgressIndicator()),
         )
-      else if (_dFailed && (_tab == 0 || _tab == 2))
-        _readFailed(l?.healthWhatVitals ?? 'vitals', () {
-          setState(() {
-            _dFailed = false;
-            _loading = true;
-          });
-          _load();
-        })
+      // Edge+: Trends carries Vitals and Labs too, which have their own
+      // reads, so a failed day read only replaces its trend charts there.
+      else if (_dFailed && _tab == 0)
+        _dayReadFailed(l)
       else
         switch (_tab) {
           0 => _overview(c, d),
@@ -789,7 +785,7 @@ class _HealthScreenState extends State<HealthScreen> with RevisionReload {
           _ => Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                _trends(c, d),
+                _dFailed ? _dayReadFailed(l) : _trends(c, d),
                 const SizedBox(height: S.x5),
                 _vitals(c, d),
                 const SizedBox(height: S.x5),
@@ -805,6 +801,15 @@ class _HealthScreenState extends State<HealthScreen> with RevisionReload {
     return Scaffold(
         backgroundColor: P.of(c).bg, body: SafeArea(bottom: false, child: list));
   }
+
+  Widget _dayReadFailed(AppLocalizations? l) =>
+      _readFailed(l?.healthWhatVitals ?? 'vitals', () {
+        setState(() {
+          _dFailed = false;
+          _loading = true;
+        });
+        _load();
+      });
 
   bool _sharingReport = false;
 
