@@ -98,19 +98,23 @@ void main() {
     expect(_gauges, findsNothing);
   });
 
-  // Edge+: the readings sit inside the rings, sized to fit each ring, so
-  // they do not share the Sleep number's type.
-  testWidgets('readings use the same type as the Sleep number', skip: true,
+  // Edge+: a measured reading sits inside its ring in the ring numeral
+  // (F.n24, scaled down to fit), like every other measured ring; while the
+  // range calibrates it is a caption in the Sleep caption's type.
+  testWidgets('readings use the ring type, captions the caption type',
       (t) async {
-    for (final nights in [6, 20]) {
-      await _pump(t, _data(nights: nights));
-      final sleep = t.widget<Text>(find.text('7h 30m')).style!;
-      for (final v in ['54 bpm', '60 ms']) {
-        final s = t.widget<Text>(find.text(v)).style!;
-        expect(s.fontSize, sleep.fontSize, reason: '$v at $nights nights');
-        expect(s.fontWeight, sleep.fontWeight, reason: '$v at $nights nights');
-        expect(s.color, sleep.color, reason: '$v at $nights nights');
-      }
+    await _pump(t, _data(nights: 6));
+    final caption = t.widget<Text>(find.text('7h 30m')).style!;
+    for (final v in ['54 bpm', '60 ms']) {
+      final s = t.widget<Text>(find.text(v)).style!;
+      expect(s.fontSize, caption.fontSize, reason: '$v calibrating');
+      expect(s.color, caption.color, reason: '$v calibrating');
+    }
+    await _pump(t, _data(nights: 20));
+    for (final v in ['54 bpm', '60 ms']) {
+      final s = t.widget<Text>(find.text(v)).style!;
+      expect(s.fontSize, F.n24.fontSize, reason: '$v measured');
+      expect(s.fontWeight, F.n24.fontWeight, reason: '$v measured');
     }
   });
 
