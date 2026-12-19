@@ -5,6 +5,7 @@
 // default instead.
 
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -30,10 +31,12 @@ void main() {
 
   late Map<String, Object?> written;
   late List<String> iosConfigCalls;
+  late List<String?> androidUpdates;
 
   setUp(() {
     written = {};
     iosConfigCalls = [];
+    androidUpdates = [];
     final messenger =
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
     messenger.setMockMethodCallHandler(const MethodChannel('home_widget'),
@@ -41,6 +44,10 @@ void main() {
       if (call.method == 'saveWidgetData') {
         final args = (call.arguments as Map).cast<String, Object?>();
         written[args['id'] as String] = args['data'];
+      }
+      if (call.method == 'updateWidget') {
+        androidUpdates
+            .add((call.arguments as Map)['qualifiedAndroidName'] as String?);
       }
       return true;
     });
@@ -477,6 +484,24 @@ void main() {
   // to the paired Apple Watch (`_syncWatch`) — otherwise the watch keeps
   // rendering a stale value until some unrelated write happens to fire next.
   // `setThemeDark` used to omit this call.
+  // Edge+ installs under its own app id (…openstrap_edge.plus), and
+  // home_widget resolves a bare `androidName` under the app id: every reload
+  // threw, the push stopped before the widgets were told to re-read, and they
+  // kept drawing "No recent data". So every reload names the provider class
+  // in full, and that class must exist.
+  test('every Android reload names a provider class that exists', () async {
+    // setThemeDark reloads every snapshot widget and the battery one, with
+    // no change gate in the way.
+    await WidgetService.setThemeDark(false);
+    expect(androidUpdates, hasLength(9));
+    for (final q in androidUpdates) {
+      expect(q, startsWith('wtf.openstrap.openstrap_edge.'));
+      final file = File('android/app/src/main/kotlin/'
+          '${q!.replaceAll('.', '/')}.kt');
+      expect(file.existsSync(), isTrue, reason: '$q has no provider');
+    }
+  });
+
   group('watch sync fires on every mutator', () {
     test('setThemeDark syncs the watch', () async {
       await WidgetService.setThemeDark(true);
