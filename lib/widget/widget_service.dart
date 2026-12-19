@@ -66,9 +66,20 @@ class WidgetService {
 
   static Future<void> _reloadSnapshotWidgets() async {
     for (final (ios, android) in _snapshotWidgets) {
-      await HomeWidget.updateWidget(iOSName: ios, androidName: android);
+      await _update(ios, android);
     }
   }
+
+  /// The Kotlin package the providers live in. Not the app id: Edge+ installs
+  /// as `wtf.openstrap.openstrap_edge.plus`, and home_widget looks a bare
+  /// `androidName` up under the app id, so every reload threw
+  /// ClassNotFoundException, the push gave up before the reload and the
+  /// Watch sync, and the widgets kept drawing "No recent data".
+  static const _androidPackage = 'wtf.openstrap.openstrap_edge';
+
+  static Future<void> _update(String? ios, String android) =>
+      HomeWidget.updateWidget(
+          iOSName: ios, qualifiedAndroidName: '$_androidPackage.$android');
 
   static bool _inited = false;
   static Future<void> init() async {
@@ -721,10 +732,7 @@ class WidgetService {
         await HomeWidget.saveWidgetData<bool>(k, false);
       }
       await _reloadSnapshotWidgets();
-      await HomeWidget.updateWidget(
-        iOSName: _batteryIOSName,
-        androidName: _batteryAndroidName,
-      );
+      await _update(_batteryIOSName, _batteryAndroidName);
       await _syncWatch();
     } catch (_) {
       /* widgets unavailable / not configured yet — ignore */
@@ -773,8 +781,7 @@ class WidgetService {
       await HomeWidget.saveWidgetData<String>('batt_name', name ?? '');
       await HomeWidget.saveWidgetData<int>(
           'batt_at', DateTime.now().millisecondsSinceEpoch ~/ 1000);
-      await HomeWidget.updateWidget(
-          iOSName: _batteryIOSName, androidName: _batteryAndroidName);
+      await _update(_batteryIOSName, _batteryAndroidName);
       await _syncWatch();
     } catch (_) {/* widgets unavailable / not configured yet — ignore */}
   }
@@ -789,10 +796,7 @@ class WidgetService {
       await HomeWidget.saveWidgetData<bool>('theme_dark', dark);
       await _reloadSnapshotWidgets();
       // The battery widget shares the Ember/Char surface — retheme it too.
-      await HomeWidget.updateWidget(
-        iOSName: _batteryIOSName,
-        androidName: _batteryAndroidName,
-      );
+      await _update(_batteryIOSName, _batteryAndroidName);
       await _syncWatch();
     } catch (_) {
       /* widgets unavailable — ignore */
