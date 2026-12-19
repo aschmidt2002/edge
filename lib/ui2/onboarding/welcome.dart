@@ -214,6 +214,7 @@ class _PassphraseDialogState extends State<_PassphraseDialog> {
     final creating = widget.creating;
     final l = AppLocalizations.of(c);
     return AlertDialog(
+      scrollable: true,
       title: Text(creating
           ? (l?.welcomeChoosePassphrase ?? 'Choose a passphrase')
           : (l?.welcomePassphrase ?? 'Passphrase')),
@@ -407,7 +408,7 @@ Future<ImportOutcome> runImport(
       if (askPassphrase == null) {
         cryptoError = l?.welcomeEncryptedBackupUseSettings ??
             'That file is an encrypted backup. Open it from '
-                'Settings → Your data, where the passphrase can be asked for.';
+                'Settings → Data & storage → Import, where the passphrase can be asked for.';
         continue;
       }
       final pass = await askPassphrase();
@@ -456,15 +457,19 @@ Future<ImportOutcome> runImport(
     // Inside the cleanup boundary: a throw while sniffing must not leave a
     // decrypted backup in the temp directory.
     for (final p in plain) {
-      final own = await isEdgeBackup(p);
-      if (own == true) {
-        ownDb.add(p);
-      } else if (own == null) {
-        // Inspection failed: not claimable as ours, and not a NOOP export
-        // either, so the vendor path's generic message is the honest one.
-        csv.add(p);
-      } else {
-        (await isNoopExport(p) ? raw : csv).add(p);
+      try {
+        final own = await isEdgeBackup(p);
+        if (own == true) {
+          ownDb.add(p);
+        } else if (own == null) {
+          // Inspection failed: not claimable as ours, and not a NOOP export
+          // either, so the vendor path's generic message is the honest one.
+          csv.add(p);
+        } else {
+          (await isNoopExport(p) ? raw : csv).add(p);
+        }
+      } on ImportStorageException catch (e) {
+        fileErrors.add('${nameOf(p)}: $e');
       }
     }
     db.addAll([...plain.where(ownDb.contains), ...decrypted]);
@@ -475,6 +480,8 @@ Future<ImportOutcome> runImport(
         fileErrors.add('${nameOf(p)}: $e');
         continue;
       }
+      final partial = app.lastImportPartial;
+      if (partial != null) fileErrors.add('${nameOf(p)}: $partial');
       if (ownDb.contains(p)) {
         final s = l?.importSourceOpenStrapBackup ?? 'OpenStrap backup';
         if (!sources.contains(s)) sources.add(s);
@@ -517,6 +524,20 @@ Future<ImportOutcome> runImport(
         late += r.lateRows;
         stranded += r.strandedDates.length;
         corruptTables.addAll(r.corruptTables);
+        // A NOOP day is derived by this app's own engine, so a re-import of a
+        // backup already imported keeps every date. That used to reach the
+        // report as 0 days and read "nothing in it this app could use"; it is
+        // the same "already measured here and left alone" the vendor path says.
+        skipped += r.keptDates.length;
+        // A day whose derivation threw (or timed out) was only logged, so a
+        // backup whose every day failed also read as "nothing usable".
+        if (r.failedDates.isNotEmpty) {
+          final first = (r.failedDates.keys.toList()..sort()).first;
+          final n = r.failedDates.length;
+          final detail = '${r.failedDates[first]}';
+          fileErrors.add('${nameOf(p)}: '
+              '${l?.importNoopDaysFailed(n, first, detail) ?? '$n day${n == 1 ? '' : 's'} could not be calculated (first: $first, $detail)'}');
+        }
       }
     }
   }
@@ -652,8 +673,20 @@ Future<ImportOutcome> runImport(
 /// matches.
 Future<bool> _isOwnCsvExport(String path) async {
   try {
-    final text = latin1.decode(await File(path).readAsBytes());
-    final first = text.split(RegExp(r'\r?\n')).first.replaceAll('\u00ef\u00bb\u00bf', '');
+    final raf = await File(path).open();
+    // the header line only, read in chunks so a long one is not cut short
+    final head = <int>[];
+    try {
+      while (head.length < (1 << 20)) {
+        final chunk = await raf.read(8192);
+        if (chunk.isEmpty) break;
+        head.addAll(chunk);
+        if (chunk.contains(10)) break;
+      }
+    } finally {
+      await raf.close();
+    }
+    final first = latin1.decode(head).split(RegExp(r'\r?\n')).first.replaceAll('\u00ef\u00bb\u00bf', '');
     final header = [
       for (final h in first.split(','))
         h.replaceAll('"', '').trim().toLowerCase(),
@@ -749,9 +782,6 @@ class WelcomeView extends StatelessWidget {
               style: F.body.copyWith(color: p.ink2),
             ),
             const SizedBox(height: S.x6),
-            Pill(l?.pillLocalNoCloud ?? 'Local · no cloud', C.green,
-                icon: LucideIcons.shieldCheck),
-            const SizedBox(height: S.x8),
             // With a report to read, the only way on is Continue below it, so
             // nobody leaves before seeing what was rejected.
             if (onContinue == null) ...[
@@ -1003,7 +1033,7 @@ class ImportReport extends StatelessWidget {
           l?.welcomeSummariesDidNotTitle ??
               'The days landed, the summaries did not',
           l?.welcomeSummariesDidNotBody('${o.rollupError}') ??
-              'Every imported row is saved, but updating your trends failed (${o.rollupError}). To fix it, open Your data and tap Re-analyze everything.',
+              'Every imported row is saved, but updating your trends failed (${o.rollupError}). To fix it, open Data & storage and tap Re-analyze everything.',
           icon: LucideIcons.triangleAlert,
         ),
       ],
@@ -1023,10 +1053,9 @@ class ImportReport extends StatelessWidget {
                   '${o.lateRows} row${o.lateRows == 1 ? '' : 's'} arrived after '
                       'their day had already been scored and closed.',
             if (o.corruptTables.isNotEmpty)
-              l?.welcomeCorruptTables(o.corruptTables.join(', ')) ??
-                  '${o.corruptTables.join(', ')} could not be read — SQLite '
-                      'reported the file itself as corrupted for those tables. '
-                      'Every other table imported normally.',
+              l?.welcomeCorruptTablesPlain(o.corruptTables.join(', ')) ??
+                  'Part of this backup is damaged and could not be read '
+                      '(${o.corruptTables.join(', ')}).',
             if (o.archiveBucketsSkipped > 0) _archiveSkipped(o, l),
           ].join(' '),
           fix: o.corruptTables.isNotEmpty

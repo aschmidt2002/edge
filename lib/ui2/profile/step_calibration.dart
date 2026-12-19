@@ -32,12 +32,14 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show FilteringTextInputFormatter;
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:provider/provider.dart';
 
 import '../../compute/step_calibration_fit.dart';
 import '../../data/db.dart';
 import '../../health/phone_pedometer.dart';
+import '../../l10n/decimal_text.dart';
 import '../../l10n/app_localizations.dart';
 import '../../state/app_state.dart';
 import '../screens/metric_detail.dart' show detailLinkRow, detailScaffold;
@@ -72,6 +74,12 @@ class _StepCalibrationScreenState extends State<StepCalibrationScreen> {
 
   bool _busy = false;
 
+  /// The [AppState] this screen asked to own the live IMU stream while a
+  /// routine runs. Held as a captured reference (not re-read from `context`)
+  /// so [dispose] can release it without touching an unmounted context (§4.5),
+  /// the same pattern the live-HR screens use for `retainLiveHrView`.
+  AppState? _imuOwner;
+
   @override
   void initState() {
     super.initState();
@@ -81,7 +89,28 @@ class _StepCalibrationScreenState extends State<StepCalibrationScreen> {
   @override
   void dispose() {
     _ticker?.cancel();
+    // Backstop for every exit path: leaving the window held would keep the
+    // 100 Hz IMU stream (and its battery cost) armed after the screen is gone.
+    _releaseImuWindow();
     super.dispose();
+  }
+
+  /// The band's live step count this screen shows is the band's own 100 Hz IMU
+  /// stream. Since #287 a plain gen5 foreground owns no live stream, so the
+  /// routine must request the IMU stream explicitly through the bounded
+  /// movement-sampling owner, or the feedback count never leaves 0 (#1047).
+  void _retainImuWindow(AppState app) {
+    _imuOwner = app..setMovementSamplingWindow(true);
+  }
+
+  /// Release the IMU window if one is held. Safe to call when nothing was
+  /// held, and idempotent, so every routine-ending path can call it (§4.3).
+  void _releaseImuWindow() {
+    // The partial minute left by this routine would otherwise sit in the next
+    // routine's baseline and span the pause in its first chunk.
+    _imuOwner?.setMovementSamplingWindow(false);
+    _imuOwner?.discardLivePartialMinute();
+    _imuOwner = null;
   }
 
   Future<void> _loadProfiles() async {
@@ -132,6 +161,7 @@ class _StepCalibrationScreenState extends State<StepCalibrationScreen> {
       };
     });
     if (begun.session != null) {
+      _retainImuWindow(app);
       _ticker = Timer.periodic(Motion.tick, (_) => _tick());
     }
   }
@@ -206,6 +236,7 @@ class _StepCalibrationScreenState extends State<StepCalibrationScreen> {
 
   void _cancel() {
     _ticker?.cancel();
+    _releaseImuWindow();
     setState(() {
       _session = null;
       _routineStart = null;
@@ -226,18 +257,24 @@ class _StepCalibrationScreenState extends State<StepCalibrationScreen> {
           controller: ctrl,
           autofocus: true,
           keyboardType: TextInputType.number,
+          inputFormatters: [FilteringTextInputFormatter.digitsOnly],
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(c).pop(),
             child: Text(l?.stepCalCancel ?? 'Cancel'),
           ),
-          TextButton(
-            onPressed: () {
-              final n = int.tryParse(ctrl.text.trim());
-              if (n != null && n > 0) Navigator.of(c).pop(n);
+          ValueListenableBuilder<TextEditingValue>(
+            valueListenable: ctrl,
+            builder: (_, v, _) {
+              final n = int.tryParse(v.text.trim());
+              return TextButton(
+                onPressed: n != null && n > 0
+                    ? () => Navigator.of(c).pop(n)
+                    : null,
+                child: Text(l?.stepCalFinish ?? 'Done'),
+              );
             },
-            child: Text(l?.stepCalFinish ?? 'Done'),
           ),
         ],
       ),
@@ -282,6 +319,10 @@ class _StepCalibrationScreenState extends State<StepCalibrationScreen> {
     // §4.5: `context` may not be used after an await without this.
     if (!mounted) return;
     final out = s.finish(countedSteps: counted);
+    // The band's counts are now read off the session; the routine is over on
+    // every branch below, so stop owning the live stream here. (An early
+    // `!mounted` return above leaves `dispose` to release it.)
+    _releaseImuWindow();
     final l = AppLocalizations.of(context);
 
     if (out.bandSilent) {
@@ -327,13 +368,13 @@ class _StepCalibrationScreenState extends State<StepCalibrationScreen> {
         _outcome = _describeOutcome(out.run!, profile, l);
       });
     } catch (e) {
+      debugPrint('step cal save: $e');
       if (!mounted) return;
       setState(() {
         _busy = false;
         _session = null;
         _routineStart = null;
-        _outcome =
-            '${l?.stepCalSaveFailed ?? 'Could not save that calibration.'} ($e)';
+        _outcome = l?.stepCalSaveFailed ?? 'Could not save that calibration.';
       });
     }
   }
@@ -393,7 +434,7 @@ class _StepCalibrationScreenState extends State<StepCalibrationScreen> {
     return l?.stepCalDoneHousehold(
           run.expectedSteps,
           run.rawSteps,
-          profile.gain.toStringAsFixed(2),
+          displayFixed(profile.gain, 2),
         ) ??
         'Saved. Your phone counted ${run.expectedSteps} steps of the '
             '${run.rawSteps} the band saw. Household movement is now scaled to '

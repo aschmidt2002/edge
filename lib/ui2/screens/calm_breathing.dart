@@ -20,6 +20,7 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:provider/provider.dart';
 
 import '../../l10n/app_localizations.dart';
+import '../../l10n/decimal_text.dart';
 import '../../models/metric.dart';
 import '../../state/app_state.dart';
 import '../../stress/breath_phases.dart';
@@ -74,7 +75,7 @@ List<BreathPattern> localizedBreathPatterns([AppLocalizations? l]) {
       key: resonance.key,
       label: l?.calmBreathingResonanceLabel ?? resonance.label,
       description:
-          l?.calmBreathingResonanceDescription(resonance.rate.toStringAsFixed(1)) ??
+          l?.calmBreathingResonanceDescription(displayFixed(resonance.rate, 1)) ??
               resonance.description,
       phases: resonance.phases,
       coherenceRated: true,
@@ -146,7 +147,7 @@ BreathPattern paceAt(double rate, [AppLocalizations? l]) {
   return BreathPattern(
     key: 'resonance_${rate.toStringAsFixed(1).replaceAll('.', '_')}',
     label: l?.calmBreathingResonanceLabel ?? 'Resonance',
-    description: l?.calmBreathingResonanceDescription(rate.toStringAsFixed(1)) ??
+    description: l?.calmBreathingResonanceDescription(displayFixed(rate, 1)) ??
         'Even in and out at about ${rate.toStringAsFixed(1)} breaths a '
         'minute. The one with a coherence score.',
     phases: [
@@ -688,8 +689,9 @@ class _Setup extends StatelessWidget {
   Widget build(BuildContext c) {
     final l = AppLocalizations.of(c);
     final p = P.of(c);
-    final app = c.watch<AppState>();
-    final yours = agreedPace(app.user?[kPaceWinsKey]);
+    final user = c.select<AppState, Map?>((a) => a.user);
+    final connected = c.select<AppState, bool>((a) => a.isConnected);
+    final yours = agreedPace(user?[kPaceWinsKey]);
     return ListView(
       children: [
         const SizedBox(height: S.x4),
@@ -746,7 +748,7 @@ class _Setup extends StatelessWidget {
                   ),
                   const SizedBox(width: S.x3),
                   Text(
-                    '${b.rate.toStringAsFixed(1)}/min',
+                    '${displayFixed(b.rate, 1)}/min',
                     style: F.n17.copyWith(color: p.on(C.domMind)),
                   ),
                 ],
@@ -790,7 +792,7 @@ class _Setup extends StatelessWidget {
               const SizedBox(height: S.x3),
               // MIND-06 — inside "How long" because that is what it changes:
               // four more minutes of sitting. One row, not a fifth section.
-              _windowRow(c, p, app.isConnected),
+              _windowRow(c, p, connected),
             ],
           ),
         ),
@@ -799,7 +801,7 @@ class _Setup extends StatelessWidget {
         // to breathe came for; it lives one tap away rather than as a fourth
         // thing to read before beginning.
         Section(l?.calmBreathingYourOwnPace ?? 'Your own pace',
-            _sweepDoor(c, p, app.isConnected, yours)),
+            _sweepDoor(c, p, connected, yours)),
         // Edge+: which exercise calmed the body most, from the before/after.
         const WinddownRanking(),
       ],
@@ -902,13 +904,13 @@ class _Setup extends StatelessWidget {
                             'beat timing.')
                     : yours == null
                     ? (l?.calmBreathingSweepIntro(kPaceSweepRates
-                                .map((r) => r.toStringAsFixed(1))
+                                .map((r) => displayFixed(r, 1))
                                 .join(', ')) ??
                         'Six minutes: '
                             '${kPaceSweepRates.map((r) => r.toStringAsFixed(1)).join(', ')} '
                             'breaths a minute, two minutes each. It takes '
                             'two sittings that agree before anything changes.')
-                    : (l?.calmBreathingSweepAgreed(yours.toStringAsFixed(1)) ??
+                    : (l?.calmBreathingSweepAgreed(displayFixed(yours, 1)) ??
                         'Two sittings agreed on '
                             '${yours.toStringAsFixed(1)} breaths a minute, '
                             'and Resonance is paced there. Run it again to '
@@ -963,13 +965,13 @@ class _Running extends StatelessWidget {
     // Reduced motion holds the ring still at the phase's destination rather
     // than sweeping to it — the words still change, so the pacing survives.
     final t = animate(c, breathScale(kind, progress));
-    return Column(
-      mainAxisAlignment: MainAxisAlignment.center,
+    return Center(child: SingleChildScrollView(child: Column(
+      mainAxisSize: MainAxisSize.min,
       children: [
         if (block != null) ...[
           Text(
             l?.calmBreathingPaceOfRate(
-                    block! + 1, kPaceSweepRates.length, pattern.rate.toStringAsFixed(1)) ??
+                    block! + 1, kPaceSweepRates.length, displayFixed(pattern.rate, 1)) ??
                 'PACE ${block! + 1} OF ${kPaceSweepRates.length} · '
                 '${pattern.rate.toStringAsFixed(1)} BREATHS A MINUTE',
             textAlign: TextAlign.center,
@@ -996,7 +998,7 @@ class _Running extends StatelessWidget {
           ),
         ],
       ],
-    );
+    )));
   }
 }
 
@@ -1020,8 +1022,8 @@ class _Quiet extends StatelessWidget {
     final l = AppLocalizations.of(c);
     final p = P.of(c);
     final pre = phase == 'pre';
-    return Column(
-      mainAxisAlignment: MainAxisAlignment.center,
+    return Center(child: SingleChildScrollView(child: Column(
+      mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Text(
@@ -1061,7 +1063,7 @@ class _Quiet extends StatelessWidget {
           style: F.cap.copyWith(color: p.ink3),
         ),
       ],
-    );
+    )));
   }
 }
 
@@ -1083,9 +1085,11 @@ class BreathCircle extends StatelessWidget {
       child: Stack(
         alignment: Alignment.center,
         children: [
-          CustomPaint(
-            size: const Size(240, 240),
-            painter: BreathRing(t, p.on(C.domMind)),
+          RepaintBoundary(
+            child: CustomPaint(
+              size: const Size(240, 240),
+              painter: BreathRing(t, p.on(C.domMind)),
+            ),
           ),
           Text(label, style: F.head.copyWith(color: p.ink)),
         ],
@@ -1226,7 +1230,7 @@ class _SweepResult extends StatelessWidget {
                       Expanded(
                         child: Text(
                           l?.calmBreathingBreathsAMinute(
-                                  kPaceSweepRates[i].toStringAsFixed(1)) ??
+                                  displayFixed(kPaceSweepRates[i], 1)) ??
                               '${kPaceSweepRates[i].toStringAsFixed(1)} '
                                   'breaths a minute',
                           style: F.body.copyWith(
@@ -1289,7 +1293,7 @@ class _SweepResult extends StatelessWidget {
               'Two of the paces scored the same, so this sitting cannot '
                   'separate them. Nothing has changed.');
     }
-    final w = l?.calmBreathingBreathsAMinute(winner.toStringAsFixed(1)) ??
+    final w = l?.calmBreathingBreathsAMinute(displayFixed(winner, 1)) ??
         '${winner.toStringAsFixed(1)} breaths a minute';
     return agreed == winner
         ? (l?.calmBreathingVerdictConfirmed(w) ??

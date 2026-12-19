@@ -17,15 +17,19 @@ import 'package:share_plus/share_plus.dart';
 import 'package:provider/provider.dart';
 
 import '../../compute/findings.dart';
+import '../../compute/vo2max_standing_read.dart';
 import '../../data/day_label.dart';
 import '../../data/db.dart';
 import '../../data/lab_catalogue.dart';
+import '../../data/session_load.dart';
 import '../../data/local_repository.dart';
 import '../../import/journal_csv_import.dart' show isValidDayLabel;
 import '../../l10n/app_localizations.dart';
 import '../../models/metric.dart';
 import '../../models/payloads.dart' show todayHeadlineOf;
 import '../../state/app_state.dart';
+import '../../state/units_controller.dart';
+import '../../state/vitals_only.dart';
 import '../profile/profile.dart' show ProfileAvatar;
 import '../profile/wearable_numbers.dart'
     show WearableCells, kHealthWearableRows;
@@ -34,8 +38,10 @@ import 'advanced.dart';
 import 'ecg.dart' show EcgEntryCard, pairedIsMaverickOf;
 import 'dental_screen.dart' show DentalScreen;
 import 'screen_time_screen.dart' show ScreenTimeScreen;
+import 'compare_days.dart';
 import 'findings_log.dart';
 import 'slot_scrub.dart';
+import 'custom_chart.dart';
 import 'home_screen.dart';
 import 'investigate.dart';
 import 'metric_detail.dart';
@@ -101,6 +107,9 @@ class HealthData {
   /// trend cards draw for resting HR and HRV. Null when it could not be read.
   final Map<String, dynamic>? baselines;
 
+  /// mL/kg/min; null until enough recent runs carry a VO2max estimate.
+  final double? vo2max;
+
   const HealthData({
     this.today = const {},
     this.insights = const {},
@@ -115,6 +124,7 @@ class HealthData {
     this.napDay = '',
     this.findings = const [],
     this.baselines,
+    this.vo2max,
   });
 
   /// The stored points for [key].
@@ -230,6 +240,19 @@ class HealthData {
     final naps = await _soft(() => repo.getDayNaps(napDay));
     final heart = await _soft(() => repo.getDayHeart(todayLabel()));
 
+    final nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    // A failed read leaves the row out; the rest of the screen is unaffected.
+    var sessions = const <Map<String, dynamic>>[];
+    try {
+      await LocalDb.clearPreGuardVo2maxEstimates();
+      sessions = [
+        for (final r in await LocalDb.sessionsInRange(
+            nowSec - kVo2maxStandingWindowSec, nowSec))
+          if (!sessionCarriedLoad(r)) r,
+      ];
+    } catch (_) {}
+    final vo2max = readVo2maxStanding(sessions, nowSec: nowSec);
+
     return HealthData(
       today: today,
       insights: cd,
@@ -248,6 +271,7 @@ class HealthData {
       baselines: heart['baselines'] is Map
           ? (heart['baselines'] as Map).cast<String, dynamic>()
           : null,
+      vo2max: vo2max,
     );
   }
 }
@@ -301,6 +325,38 @@ class VitalsData {
 int? _behind(String? dayId, [DateTime? now]) {
   final d = dayId == null ? null : DateTime.tryParse(dayId);
   return d == null ? null : calendarDaysBetween(d, now ?? DateTime.now());
+}
+
+/// The skin-temperature reading as Health › Vitals words it, and as Today's
+/// no-scores tile repeats it: one wording, so the two cannot disagree. Null
+/// when the block measured nothing.
+///
+/// WHOOP 5 reads in real °C (`dev_c`), so it says degrees, converted to the
+/// user's unit: a DEVIATION, so it scales by 9/5 with NO +32 offset. Otherwise
+/// it is `value`, a z-score (SD from your own nights), never converted.
+({String value, String unit, String sub})? skinTempText(
+    Map<String, dynamic>? block,
+    {String? night,
+    UnitsController? units,
+    AppLocalizations? l}) {
+  final z = block?['value'] as num?;
+  final devC = (block?['dev_c'] as num?)?.toDouble();
+  if (z == null && devC == null) return null;
+  String sign(num v) => v >= 0 ? '+' : '−';
+  final shown = devC == null ? null : (units?.tempDeltaValue(devC) ?? devC);
+  return (
+    value: shown != null
+        ? '${sign(shown)}${shown.abs().toStringAsFixed(1)}'
+        : '${sign(z!)}${z.abs().toStringAsFixed(2)}',
+    unit: devC != null ? (units?.tempUnit ?? '°C') : 'SD',
+    sub: [
+      if (block?['provisional'] == true) l?.wearableProvisional ?? 'Provisional',
+      night == null
+          ? (l?.healthVsOwnNights ?? 'vs your own nights')
+          : (l?.healthVsOwnNightsOn(prettyDay(night, l)) ??
+              'vs your own nights · ${prettyDay(night, l)}'),
+    ].join(' · '),
+  );
 }
 
 class LabsData {
@@ -463,6 +519,10 @@ String _rowBlurb(AppLocalizations? l, String key, String blurb) =>
       _ => blurb,
     };
 
+/// Strain and heart points are load scores, not measurements: Vitals only
+/// leaves them out of Explore (and out of its "N of M" count).
+bool _hidden(_CatRow r) => VitalsOnlyMode.instance.hides(r.key);
+
 class ExploreData {
   /// Non-null `metric_series` rows per key — used ONLY as has / hasn't.
   ///
@@ -587,9 +647,9 @@ class _HealthScreenState extends State<HealthScreen> with RevisionReload {
     final t = beginRead(#day);
     try {
       final d = await HealthData.load(repo);
-      if (stillNewest(#day, t)) setState(() => (_d = d, _loading = false));
+      if (stillNewest(#day, t)) setState(() => (_d = d, _loading = false, _dFailed = false));
     } catch (_) {
-      if (stillNewest(#day, t)) setState(() => _loading = false);
+      if (stillNewest(#day, t)) setState(() => (_loading = false, _dFailed = _d == null));
     }
   }
 
@@ -598,6 +658,9 @@ class _HealthScreenState extends State<HealthScreen> with RevisionReload {
   /// long as the user stayed on it — there was no absent state on that path at
   /// all, whatever the old comment here said.
   bool _vFailed = false, _lFailed = false, _eFailed = false;
+
+  /// Same for the Overview/Trends read: empty data is not "a failed read".
+  bool _dFailed = false;
 
   /// The day the Vitals tab is showing, once the user has steered off the
   /// default. Null means "whatever the loader resolves", which is today.
@@ -687,7 +750,11 @@ class _HealthScreenState extends State<HealthScreen> with RevisionReload {
   Widget build(BuildContext c) {
     final d = _d ?? const HealthData();
     final l = AppLocalizations.of(c);
-    final list = ListView(padding: pad, children: [
+    // Settings › Vitals only drops the scores (stress, the recovery line,
+    // strain, sleep need) from every sub-tab; rebuilt live when it flips.
+    final list = ListenableBuilder(
+        listenable: VitalsOnlyMode.instance,
+        builder: (c, _) => ListView(padding: pad, children: [
       if (widget.pushed)
         Row(children: [
           IconButton(
@@ -707,6 +774,10 @@ class _HealthScreenState extends State<HealthScreen> with RevisionReload {
           padding: EdgeInsets.only(top: S.x8),
           child: Center(child: CircularProgressIndicator()),
         )
+      // Edge+: Trends carries Vitals and Labs too, which have their own
+      // reads, so a failed day read only replaces its trend charts there.
+      else if (_dFailed && _tab == 0)
+        _dayReadFailed(l)
       else
         switch (_tab) {
           0 => _overview(c, d),
@@ -714,7 +785,7 @@ class _HealthScreenState extends State<HealthScreen> with RevisionReload {
           _ => Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                _trends(c, d),
+                _dFailed ? _dayReadFailed(l) : _trends(c, d),
                 const SizedBox(height: S.x5),
                 _vitals(c, d),
                 const SizedBox(height: S.x5),
@@ -725,11 +796,20 @@ class _HealthScreenState extends State<HealthScreen> with RevisionReload {
       const SizedBox(height: S.x4),
       BigButton(uiText(c, 'Share a report for your doctor'),
           icon: LucideIcons.fileText, color: C.blue, soft: true, onTap: () => _shareReport(c)),
-    ]);
+    ]));
     if (!widget.pushed) return list;
     return Scaffold(
         backgroundColor: P.of(c).bg, body: SafeArea(bottom: false, child: list));
   }
+
+  Widget _dayReadFailed(AppLocalizations? l) =>
+      _readFailed(l?.healthWhatVitals ?? 'vitals', () {
+        setState(() {
+          _dFailed = false;
+          _loading = true;
+        });
+        _load();
+      });
 
   bool _sharingReport = false;
 
@@ -740,6 +820,9 @@ class _HealthScreenState extends State<HealthScreen> with RevisionReload {
     _sharingReport = true;
     final origin = shareOrigin(c);
     final messenger = ScaffoldMessenger.of(c);
+    const subject = 'Health summary';
+    final failed = AppLocalizations.of(c)?.healthReportFailed ??
+        'Could not build the report. Try again.';
     final gen = ResetGate.generation;
     try {
       final f = await buildDoctorReport();
@@ -750,9 +833,9 @@ class _HealthScreenState extends State<HealthScreen> with RevisionReload {
         return; // a reset began: do not hand the record to the share sheet
       }
       await Share.shareXFiles([XFile(f.path, mimeType: 'application/pdf')],
-          subject: 'Health summary', sharePositionOrigin: origin);
-    } catch (e) {
-      messenger.showSnackBar(SnackBar(content: Text('$e')));
+          subject: subject, sharePositionOrigin: origin);
+    } catch (_) {
+      messenger.showSnackBar(SnackBar(content: Text(failed)));
     } finally {
       _sharingReport = false;
     }
@@ -857,9 +940,30 @@ class _HealthScreenState extends State<HealthScreen> with RevisionReload {
             'No sleep period long enough to score was recorded.',
     );
 
+    final vo2 = d.vo2max;
+    if (vo2 != null) {
+      // From the live profile, not the one read at load: an age or sex edit
+      // must change it without a reload.
+      final fa = fitnessAgeFor(vo2, _liveProfile(c) ?? d.profile);
+      rows.add(MetricRow(LucideIcons.gauge, C.orange, 'VO2max', '${vo2.round()}',
+          unit: 'mL/kg/min',
+          sub: fa == null
+              ? (l?.healthVo2maxSub ?? 'From your recent runs')
+              : (l?.healthVo2maxFitnessAge('${fa.round()}') ??
+                  'Fitness age ${fa.round()} · from your recent runs')));
+    }
+
+    final vitalsOnly = VitalsOnlyMode.instance.on;
+    // Low readiness is a finding about a score: Vitals only leaves it out.
+    final findings = [
+      for (final f in d.findings)
+        if (!vitalsOnly || f.kind != FindingKind.lowReadiness) f,
+    ];
     final stressBlock = d.today['stress'];
     final stressScore =
         stressBlock is Map ? (stressBlock['score'] as num?) : null;
+    // Stress is a 0–100 score, not a measurement: no row and no gap card.
+    if (!vitalsOnly) {
     row(
         d.stress,
         LucideIcons.brain,
@@ -884,6 +988,7 @@ class _HealthScreenState extends State<HealthScreen> with RevisionReload {
             ? (l?.healthWhyReadFromNight ??
                 'Read from the night, and no night was scored.')
             : '');
+    }
 
     final respMetric = d.resp;
     row(respMetric, LucideIcons.wind, C.teal, l?.healthRowRespRate ?? 'Respiratory rate',
@@ -974,6 +1079,7 @@ class _HealthScreenState extends State<HealthScreen> with RevisionReload {
       ],
       // Where today's recovery stands, in Home's words: the overnight rows
       // below can be a held-over night while Home greys today's own number.
+      if (!vitalsOnly)
       if (recoveryStateLine(todayHeadlineOf(d.today), l) case final note?) ...[
         Text('${l?.homeRingRecovery ?? 'Recovery'} · $note',
             style: F.cap.copyWith(color: p.ink3)),
@@ -1003,7 +1109,7 @@ class _HealthScreenState extends State<HealthScreen> with RevisionReload {
       // and resting-HR findings, which fired for months and reached no screen
       // at all. NOT a feed — see findings_log.dart. Nothing here is unread,
       // badged or dismissible, and it does not appear on Home.
-      if (illnessCard != null || d.findings.isNotEmpty) ...[
+      if (illnessCard != null || findings.isNotEmpty) ...[
         const SizedBox(height: S.x4),
         Section(
           l?.healthObservationsTitle ?? 'Observations',
@@ -1012,12 +1118,12 @@ class _HealthScreenState extends State<HealthScreen> with RevisionReload {
               // place and the rest one tap away. ONE row — a wall of findings
               // on the tab you land on is the feed this is not.
               Surface(
-                onTap: () => go(c, FindingsLog(d.findings)),
-                child: FindingRow(d.findings.first),
+                onTap: () => go(c, FindingsLog(findings)),
+                child: FindingRow(findings.first),
               ),
-          action: d.findings.isEmpty ? null : (l?.healthSeeAll ?? 'See all'),
+          action: findings.isEmpty ? null : (l?.healthSeeAll ?? 'See all'),
           onAction:
-              d.findings.isEmpty ? null : () => go(c, FindingsLog(d.findings)),
+              findings.isEmpty ? null : () => go(c, FindingsLog(findings)),
         ),
       ],
 
@@ -1192,7 +1298,8 @@ class _HealthScreenState extends State<HealthScreen> with RevisionReload {
       const SizedBox(height: S.x3),
       trend('hrv', l?.healthRowHrv ?? 'HRV', 'ms', C.green),
       const SizedBox(height: S.x3),
-      if (d.need.value == null)
+      // Sleep need is a target; Vitals only shows the time asleep alone.
+      if (d.need.value == null || VitalsOnlyMode.instance.on)
         trend('sleep', l?.healthTimeAsleep ?? 'Time asleep', '', C.blue)
       else
         // `need` here is `crossday.sleep_coach.need` — the COMPUTED need. It is
@@ -1205,6 +1312,8 @@ class _HealthScreenState extends State<HealthScreen> with RevisionReload {
       // Body clock (natural bedtime, weekend shift, consistency) moved to
       // the Sleep tab, beside the night it is about.
 
+      customChartEntry(c),
+      const SizedBox(height: S.x3),
       Section(
         l?.healthConsistencyTitle ?? 'Consistency',
         Surface(
@@ -1213,12 +1322,19 @@ class _HealthScreenState extends State<HealthScreen> with RevisionReload {
             // — the clamp is a floor for a bad count, not the window.
             d.daysWithData.clamp(0, 30),
             30,
-            l?.healthDaysWithRecord ??
-                'Days with a score in the last 30 days',
+            VitalsOnlyMode.instance.on
+                ? (l?.healthDaysWithDataVitals ??
+                    'Days with data in the last 30 days')
+                : (l?.healthDaysWithRecord ??
+                    'Days with a score in the last 30 days'),
               C.domHealth,
             ),
           ),
         ),
+        const SizedBox(height: S.x3),
+        detailLinkRow(c, LucideIcons.columns2, l?.compareDaysTitle ?? 'Compare days',
+            l?.compareDaysSub ?? 'Two days side by side',
+            () => go(c, const CompareDays())),
       ],
     );
   }
@@ -1270,16 +1386,11 @@ class _HealthScreenState extends State<HealthScreen> with RevisionReload {
     final wearAsOf = v.wear['as_of'] as num?;
     final wearAsOfText =
         wearAsOf == null ? '' : asOfText(wearAsOf, v.day ?? todayLabel(), l);
-    final skinTemp = metricOf(d.today['skin_temp']);
-    // WHOOP 5 reads in real °C, so its row says degrees, not SDs.
-    final tempDevC = ((d.today['skin_temp'] as Map?)?['dev_c'] as num?)
-        ?.toDouble();
-    // °C → the user's unit (°F for imperial). A DEVIATION, so this scales by
-    // 9/5 with NO +32 offset; null in a golden falls back to °C. The SD
-    // fallback below is a z-score, not a temperature — it is never converted.
-    final units = unitsOf(c);
-    final tempDevShown =
-        tempDevC == null ? null : (units?.tempDeltaValue(tempDevC) ?? tempDevC);
+    final temp = skinTempText(
+        (d.today['skin_temp'] as Map?)?.cast<String, dynamic>(),
+        night: tempNight,
+        units: unitsOf(c),
+        l: l);
     final rmssd = v.hrv['rmssd'] as num?;
     // MetricRow, not a private copy of it. The one this screen used to grow
     // stacked the value over its qualifier in a shrink-wrapped column, so
@@ -1296,7 +1407,7 @@ class _HealthScreenState extends State<HealthScreen> with RevisionReload {
         MetricRow(LucideIcons.wind, C.teal, l?.healthRowRespRate ?? 'Respiratory rate',
             resp.toStringAsFixed(1),
             sub: l?.healthSubAsleep ?? 'Asleep', unit: 'br/min'),
-      if (skinTemp.value != null || tempDevC != null)
+      if (temp != null)
         // NAME THE QUANTITY. This is `skin_temp_z` — standard deviations from
         // the user's own baseline. It printed signed and unitless beside a
         // heart rate in bpm, so it read as °C; and the sleep scrub's
@@ -1306,19 +1417,9 @@ class _HealthScreenState extends State<HealthScreen> with RevisionReload {
           LucideIcons.thermometer,
           C.orange,
           l?.healthRowSkinTemp ?? 'Skin temperature',
-          tempDevShown != null
-              ? '${tempDevShown >= 0 ? '+' : '−'}${tempDevShown.abs().toStringAsFixed(1)}'
-              : '${skinTemp.value! >= 0 ? '+' : '−'}'
-                  '${skinTemp.value!.abs().toStringAsFixed(2)}',
-          sub: [
-            if ((d.today['skin_temp'] as Map?)?['provisional'] == true)
-              l?.wearableProvisional ?? 'Provisional',
-            tempNight == null
-                ? (l?.healthVsOwnNights ?? 'vs your own nights')
-                : (l?.healthVsOwnNightsOn(prettyDay(tempNight, l)) ??
-                      'vs your own nights · ${prettyDay(tempNight, l)}'),
-          ].join(' · '),
-          unit: tempDevC != null ? (units?.tempUnit ?? '°C') : 'SD',
+          temp.value,
+          sub: temp.sub,
+          unit: temp.unit,
           // Both this row and the wear row below it carry a FULL, written,
           // cited spec in `metric_detail.dart` that no tap in the app opened.
           // The number was on screen and its method was unreachable.
@@ -1483,7 +1584,7 @@ class _HealthScreenState extends State<HealthScreen> with RevisionReload {
     var have = 0, total = 0;
     for (final f in _catalogue) {
       for (final r in f.rows) {
-        if (!r.shown(e.counts)) continue;
+        if (!r.shown(e.counts) || _hidden(r)) continue;
         total++;
         if ((e.counts[r.series] ?? 0) > 0) have++;
       }
@@ -1514,11 +1615,11 @@ class _HealthScreenState extends State<HealthScreen> with RevisionReload {
     final l = AppLocalizations.of(c);
     final have = [
       for (final r in f.rows)
-        if ((counts[r.series] ?? 0) > 0) r,
+        if ((counts[r.series] ?? 0) > 0 && !_hidden(r)) r,
     ];
     final none = [
       for (final r in f.rows)
-        if ((counts[r.series] ?? 0) == 0 && r.shown(counts)) r,
+        if ((counts[r.series] ?? 0) == 0 && r.shown(counts) && !_hidden(r)) r,
     ];
 
     return Section(
@@ -1917,6 +2018,24 @@ class _HealthScreenState extends State<HealthScreen> with RevisionReload {
     // is disposed while the dialog is still animating out.
     var valueText = '';
     var takenOnText = todayLabel();
+    String? err;
+
+    // Checked in the dialog, so a bad entry keeps everything typed.
+    // Strict, not DateTime.tryParse: that takes '20250101' and rolls
+    // '2026-02-30' into March, and the raw text is the sort key and half the
+    // primary key. A future draw is refused like the CSV import does: it is a
+    // typo far more often than a real blood test.
+    String? check() => Typed.of(valueText).value == null
+        ? (loc?.healthValueMustBeNumber ??
+            'The value needs to be a number on its own, without the unit. '
+                'Nothing was saved.')
+        : !isValidDayLabel(takenOnText.trim())
+            ? (loc?.healthDateFormatError ??
+                'The date needs to be YYYY-MM-DD. Nothing was saved.')
+            : takenOnText.trim().compareTo(todayLabel()) > 0
+                ? (loc?.healthDateInFuture ??
+                    'That date is after today. Nothing was saved.')
+                : null;
 
     final ok = await showDialog<bool>(
       context: c,
@@ -1958,6 +2077,12 @@ class _HealthScreenState extends State<HealthScreen> with RevisionReload {
                 decoration: InputDecoration(
                     labelText: loc?.healthDateDrawn ?? 'Date drawn (YYYY-MM-DD)'),
               ),
+              if (err != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: S.x2),
+                  child: Text(err!,
+                      style: TextStyle(color: Theme.of(dc).colorScheme.error)),
+                ),
             ]),
           ),
           actions: [
@@ -1965,7 +2090,14 @@ class _HealthScreenState extends State<HealthScreen> with RevisionReload {
                 onPressed: () => Navigator.of(dc).pop(false),
                 child: Text(loc?.actionCancel ?? 'Cancel')),
             TextButton(
-                onPressed: () => Navigator.of(dc).pop(true),
+                onPressed: () {
+                  final e = check();
+                  if (e == null) {
+                    Navigator.of(dc).pop(true);
+                  } else {
+                    setLocal(() => err = e);
+                  }
+                },
                 child: Text(loc?.actionSave ?? 'Save')),
           ],
         ),
@@ -1973,34 +2105,8 @@ class _HealthScreenState extends State<HealthScreen> with RevisionReload {
     );
 
     if (ok != true || !mounted) return;
-    // Blood work typed by hand is exactly the input nobody notices is missing,
-    // so nothing here fails quietly: the dialog used to close on Save and the
-    // result was dropped whenever the value carried its unit ("78 ng/mL") or
-    // the date was written the other way round.
     final v = Typed.of(valueText);
     final date = takenOnText.trim();
-    // Strict, not DateTime.tryParse: that takes '20250101' and rolls
-    // '2026-02-30' into March, and the raw text is the sort key and half the
-    // primary key, so a compact date sorted above every dashed one.
-    // A future draw is refused like the CSV import does: it is a typo far
-    // more often than a real blood test, and as the newest row it would sit
-    // on top of every real result.
-    final error = v.value == null
-        ? (loc?.healthValueMustBeNumber ??
-            'The value needs to be a number on its own, without the unit. '
-                'Nothing was saved.')
-        : !isValidDayLabel(date)
-            ? (loc?.healthDateFormatError ??
-                'The date needs to be YYYY-MM-DD. Nothing was saved.')
-            : date.compareTo(todayLabel()) > 0
-                ? (loc?.healthDateInFuture ??
-                    'That date is after today. Nothing was saved.')
-                : null;
-    if (error != null) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text(error)));
-      return;
-    }
     try {
       await LocalDb.putLabResult(
         marker: marker.key,
@@ -2018,6 +2124,15 @@ class _HealthScreenState extends State<HealthScreen> with RevisionReload {
     }
     _l = null;
     await _loadLabs();
+  }
+}
+
+/// The profile map as it is now; null where no AppState is provided.
+Map<String, dynamic>? _liveProfile(BuildContext c) {
+  try {
+    return c.select<AppState, Map<String, dynamic>?>((a) => a.user);
+  } on ProviderNotFoundException {
+    return null;
   }
 }
 

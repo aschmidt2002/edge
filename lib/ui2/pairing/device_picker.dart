@@ -229,7 +229,6 @@ class _DevicePickerScreenState extends State<DevicePickerScreen>
     final l = AppLocalizations.of(context);
     setState(() {
       _problem = null;
-      _notice = null;
       _locked = true;
     });
     final AddDeviceResult result;
@@ -290,7 +289,11 @@ class _DevicePickerScreenState extends State<DevicePickerScreen>
   Future<void> _browseEntry(BandEntry entry,
       {bool modelKnown = false, bool confirmed = false}) async {
     if (_locked || _flow.running) return;
-    setState(() => _locked = true);
+    setState(() {
+      _problem = null;
+      _notice = null;
+      _locked = true;
+    });
     final l = AppLocalizations.of(context);
     try {
       if (!confirmed && !await _flow.confirmBrowse(context, entry)) return;
@@ -738,22 +741,6 @@ class DevicePickerView extends StatelessWidget {
                         ),
                       ),
                     ),
-                  const SizedBox(height: S.x5),
-                Surface(
-                  color: p.card2,
-                  child: Row(children: [
-                    Icon(LucideIcons.shieldCheck, size: 18, color: p.on(C.blue)),
-                    const SizedBox(width: S.x3),
-                    Expanded(
-                      child: Text(
-                        l?.devicePickerPrivacyNote ??
-                            'Everything stays on this phone. Nothing is sent '
-                                'anywhere unless you choose to export it.',
-                        style: F.cap.copyWith(color: p.ink3, height: 1.4),
-                      ),
-                    ),
-                  ]),
-                ),
                 if (onSkip != null) ...[
                   const SizedBox(height: S.x5),
                   BigButton(l?.pairingSkipForNow ?? 'Skip for now',
@@ -799,7 +786,10 @@ class _SearchField extends StatelessWidget {
               controller: controller,
               style: F.body.copyWith(color: p.ink),
               cursorColor: p.on(C.blue),
-              decoration: InputDecoration.collapsed(
+              decoration: InputDecoration(
+                border: InputBorder.none,
+                isDense: true,
+                contentPadding: const EdgeInsets.symmetric(vertical: 14),
                 hintText: l?.devicePickerSearchHint ?? 'Search devices or types',
                 hintStyle: F.body.copyWith(color: p.ink3),
               ),
@@ -960,6 +950,10 @@ String deviceCategoryBlurb(AppLocalizations? l, BandEntry e) {
       'pebble' => l?.devicePickerBlurbPebble ??
           'Pebble 2 or Pebble 2 SE only. Syncs steps and sleep, and heart '
               'rate on a Pebble 2 (the SE has no heart-rate sensor).',
+      'polar_loop' => l?.devicePickerBlurbPolarLoop ??
+          'A Polar Loop or Polar 360. Syncs heart rate, steps and sleep. It '
+              'pairs with one phone only: pairing it here takes it out of the '
+              'Polar app until you factory reset it. Experimental.',
       'thermometer' => l?.devicePickerBlurbThermometer ??
           'Saves each reading as a body temperature.',
       'miscale_bc' => l?.devicePickerBlurbMiscaleBc ??

@@ -39,6 +39,7 @@
 import 'dart:io' show Platform;
 
 import '../../l10n/display_text.dart';
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 import 'package:flutter_blue_plus/flutter_blue_plus.dart'
     show BluetoothDevice;
@@ -59,6 +60,7 @@ import '../../ble/adapters/_registry.dart'
         kMiScaleComposition,
         kOura,
         kPebble,
+        kPolarLoop,
         kPolarPmd,
         kThermometer,
         kUltrahuman,
@@ -68,12 +70,14 @@ import '../../ble/colmi_link.dart' show ColmiLink;
 import '../../ble/helio_strap_link.dart' show HelioStrapLink;
 import '../../ble/coros_link.dart' show CorosLink;
 import '../../ble/garmin_link.dart' show GarminLink;
-import '../../ble/hrs_link.dart' show HrsLink, HrsReading;
+import '../../ble/sensor_firmware.dart';
+import '../../ble/hrs_link.dart' show HrsLink;
 import '../../ble/miband_link.dart'
     show MiBand234Link, MiBand234SyncFailure, pairMiBand234;
 import '../../ble/oura_link.dart'
     show OuraLink, OuraSyncCategory, pairOuraRing;
 import '../../ble/pebble_link.dart' show PebbleLink;
+import '../../ble/polar_loop_link.dart' show PolarLoopLink;
 import '../../ble/polar_pmd_link.dart' show PolarPmdLink;
 import '../../ble/session_link.dart' show SessionLink;
 import '../../ble/ultrahuman_link.dart' show UltrahumanLink;
@@ -87,8 +91,10 @@ import '../../notify/battery_forecast.dart';
 import '../../state/prefs.dart' show Prefs;
 import '../../sync/paired_device.dart' show cleanDeviceLabel;
 import '../../state/app_state.dart';
+import '../../state/vitals_only.dart';
 import '../../state/clock_format.dart' show formatClockOf;
 import '../pairing/device_picker.dart' show DevicePickerScreen;
+import '../pairing/whoop_firmware_warning.dart';
 import '../pairing/pair_text.dart' show pairL10n, slotPill;
 import '../../ble/slot_comparison.dart' show DeviceSlot;
 import '../pairing/device_slot_card.dart'
@@ -324,7 +330,7 @@ class _SignalPriorityScreenState extends State<SignalPriorityScreen> {
       // band renamed the band's row in the reorder list. The user then drags
       // a row labelled "Your phone" that actually moves the band, in the one
       // editor that decides which device wins a signal.
-      for (final s in sources) ?deviceIdOf(s): s.name,
+      for (final s in sources) ?deviceIdOf(s): s.displayName(context),
     };
     final priorities = await LocalDb.signalPriorities();
     final order = <InputSignal, List<String>>{};
@@ -377,6 +383,14 @@ class _SignalPriorityScreenState extends State<SignalPriorityScreen> {
               child: ListView(
                 padding: const EdgeInsets.fromLTRB(S.x4, 0, S.x4, S.x10),
                 children: [
+                  if (_signals.isNotEmpty) ...[
+                    Text(
+                      l?.devicesPriorityHint ??
+                          'Drag to reorder. The top device is used first.',
+                      style: F.cap.copyWith(color: p.ink3),
+                    ),
+                    const SizedBox(height: S.x3),
+                  ],
                   for (final sig in _signals) ...[
                     Section(
                       signalDisplayName(c, sig),
@@ -384,6 +398,7 @@ class _SignalPriorityScreenState extends State<SignalPriorityScreen> {
                         ReorderableListView(
                           shrinkWrap: true,
                           physics: const NeverScrollableScrollPhysics(),
+                          buildDefaultDragHandles: false,
                           onReorder: (from, to) async {
                             final ids = [...?_order[sig]];
                             // ReorderableListView's `to` is the index BEFORE removal.
@@ -405,10 +420,17 @@ class _SignalPriorityScreenState extends State<SignalPriorityScreen> {
                             });
                           },
                           children: [
-                            for (final id in _order[sig] ?? const <String>[])
+                            for (final (i, id)
+                                in (_order[sig] ?? const <String>[]).indexed)
                               ListTile(
                                 key: ValueKey(id),
-                                title: Text(_labels[id] ?? id),
+                                title: Text(_labels[id] ?? id,
+                                    style: F.body.copyWith(color: p.ink)),
+                                trailing: ReorderableDragStartListener(
+                                  index: i,
+                                  child: Icon(LucideIcons.gripVertical,
+                                      color: p.ink3),
+                                ),
                               ),
                           ],
                         ),
@@ -443,9 +465,13 @@ class _SignalPriorityScreenState extends State<SignalPriorityScreen> {
                     const SizedBox(height: S.x4),
                   ],
                   Text(
-                    l?.metricDetailHistoryKeepsSource ??
-                        'Days already finished keep the source they were '
-                            'calculated with.',
+                    _signals.isEmpty
+                        ? (l?.devicesPriorityNone ??
+                            'Nothing to order. Priority applies only when two '
+                                'of your devices measure the same thing.')
+                        : (l?.metricDetailHistoryKeepsSource ??
+                            'Days already finished keep the source they were '
+                                'calculated with.'),
                     style: F.over.copyWith(color: p.ink3),
                   ),
                   ],
@@ -605,7 +631,7 @@ List<DeviceOption> candidatesFromSources(
     final missing = requires.difference(declared);
     out.add((
       deviceId: id,
-      label: s.name,
+      label: s.displayName(c),
       selectable: missing.isEmpty,
       reason: missing.isEmpty ? null : missingSignalReason(c, missing),
     ));
@@ -842,6 +868,7 @@ class HealthSource {
   /// is not a sync, and a multi-minute offload used to look identical to one.
   final bool syncing;
   final double? batteryPct;
+  final String? bandFirmware;
   final bool charging;
 
   /// The battery pack's own charge, while one sits on the band. Null when
@@ -896,6 +923,7 @@ class HealthSource {
     this.connected = false,
     this.syncing = false,
     this.batteryPct,
+    this.bandFirmware,
     this.charging = false,
     this.batteryPackPct,
     this.lastData,
@@ -952,7 +980,7 @@ IconData sensorIcon(String? adapterId) => switch (adapterId) {
       'ultrahuman' => LucideIcons.circle,
       'thermometer' => LucideIcons.thermometer,
       'miscale_bc' || 'miscale2' => LucideIcons.scale,
-      'garmin' || 'miband234' || 'pebble' => LucideIcons.watch,
+      'garmin' || 'miband234' || 'pebble' || 'polar_loop' => LucideIcons.watch,
       _ => LucideIcons.heartPulse,
     };
 
@@ -1025,6 +1053,37 @@ HealthSource refreshedSensorSource(
   );
 }
 
+bool _hasReplacementLink(AppState app) {
+  final liveAddress = app.device.address;
+  return liveAddress != null &&
+      liveAddress.toLowerCase() != app.paired?.remoteId.toLowerCase();
+}
+
+HealthSource _primaryBandSource(AppState app) {
+  // A replacement can answer before its pairing commits. Keep its readings
+  // out of the old band's card until the paired identity changes.
+  final device = _hasReplacementLink(app) ? null : app.device;
+  final name = device == null ? app.savedStrapName : app.strapName;
+  final connected = device != null && app.isConnected;
+  return HealthSource(
+    name: name ?? 'Your band',
+    nameIsFallback: name == null,
+    kind: [?bandLabelFor(device?.generation), 'wrist optical'].join(' · '),
+    tier: SourceTier.wristOptical,
+    icon: LucideIcons.watch,
+    connected: connected,
+    syncing: device != null && app.syncingNow,
+    batteryPct: device?.batteryPct,
+    bandFirmware: connected && device.address != null ? device.firmware : null,
+    charging: device?.charging ?? false,
+    batteryPackPct: device?.batteryPackPct,
+    lastData: app.lastRecordAt,
+    isBand: true,
+    timeUnknown: app.bandRecordTimeUnknown,
+    family: device?.generation ?? app.paired?.generation,
+  );
+}
+
 /// The sources that actually exist right now. Nothing is listed that cannot
 /// produce a number today — everything else is in [kNotYet], with its reason.
 ///
@@ -1035,31 +1094,7 @@ HealthSource refreshedSensorSource(
 /// rebuild storm this screen has already been fixed for once.
 List<HealthSource> liveSources(AppState app,
         {Set<String> liveAdapterIds = const {}}) => [
-  if (app.isPaired)
-    HealthSource(
-      name: app.strapName ?? 'Your band',
-      nameIsFallback: app.strapName == null,
-      // The registry's own word for this band, or just what it is when the
-      // link has not said. Never an assertion that an unnamed band is a
-      // WHOOP 4.
-          kind: [
-            ?bandLabelFor(app.device.generation),
-            'wrist optical',
-          ].join(' · '),
-          tier: SourceTier.wristOptical,
-          icon: LucideIcons.watch,
-          connected: app.isConnected,
-          syncing: app.syncingNow,
-          batteryPct: app.device.batteryPct,
-          charging: app.device.charging ?? false,
-          batteryPackPct: app.device.batteryPackPct,
-          lastData: app.lastRecordAt,
-          isBand: true,
-          timeUnknown: app.bandRecordTimeUnknown,
-          // The stored generation when no link has come up this launch, so a
-          // disconnected band keeps its family-gated rows (Worn on, signals).
-          family: app.device.generation ?? app.paired?.generation,
-        ),
+  if (app.isPaired) _primaryBandSource(app),
       // Sensors paired alongside the band. One row each, ranked by their own
       // tier like everything else — a beat-to-beat strap sorts ABOVE the wrist
       // band, which is the whole point of the ladder being quality-first.
@@ -1072,7 +1107,7 @@ List<HealthSource> liveSources(AppState app,
               bandLabelFor(r['adapter_id'] as String?) ??
               'Paired sensor',
           kind: bandLabelFor(r['adapter_id'] as String?) ??
-              'Not supported by this version',
+              'Unrecognised sensor',
           nameIsFallback: r['label'] == null,
           // Null when the column is blank (a source with nothing to rank) or
           // names a rung this build does not have. Either way it is a refusal,
@@ -1149,27 +1184,53 @@ List<HealthSource> rankSources(List<HealthSource> sources) {
 
 // ══════════════════ MY DEVICES ══════════════════
 
-class MyDevices extends StatelessWidget {
+class MyDevices extends StatefulWidget {
   const MyDevices({super.key});
+
+  @override
+  State<MyDevices> createState() => _MyDevicesState();
+}
+
+class _MyDevicesState extends State<MyDevices> {
+  // Each live reading moves on every beat, so a listener on AppState would
+  // rebuild the whole app at 1 Hz for the length of a workout. Only whether a
+  // link is live matters here, so rebuild when that flips, not per beat. The
+  // two links are independent: either, both, or neither can be armed.
+  late bool _hrsLive = HrsLink.instance.reading.value != null;
+  late bool _polarLive = PolarPmdLink.instance.reading.value != null;
+
+  @override
+  void initState() {
+    super.initState();
+    HrsLink.instance.reading.addListener(_sync);
+    PolarPmdLink.instance.reading.addListener(_sync);
+  }
+
+  @override
+  void dispose() {
+    HrsLink.instance.reading.removeListener(_sync);
+    PolarPmdLink.instance.reading.removeListener(_sync);
+    super.dispose();
+  }
+
+  void _sync() {
+    final h = HrsLink.instance.reading.value != null;
+    final p = PolarPmdLink.instance.reading.value != null;
+    if (h != _hrsLive || p != _polarLive) {
+      setState(() {
+        _hrsLive = h;
+        _polarLive = p;
+      });
+    }
+  }
 
   @override
   Widget build(BuildContext c) {
     final app = c.watch<AppState>();
-    // Each live reading is subscribed HERE and nowhere higher. It moves on
-    // every beat, so a listener on AppState would rebuild the whole app at
-    // 1 Hz for the length of a workout; this rebuilds one screen. Nested
-    // rather than merged into one listenable because the two links are
-    // independent — either, both, or neither can be armed for a workout.
-    return ValueListenableBuilder<HrsReading?>(
-      valueListenable: HrsLink.instance.reading,
-      builder: (c, hrsReading, _) => ValueListenableBuilder<HrsReading?>(
-        valueListenable: PolarPmdLink.instance.reading,
-        builder: (c, polarReading, _) => _build(c, app, {
-          if (hrsReading != null) kBleHrs.id,
-          if (polarReading != null) kPolarPmd.id,
-        }),
-      ),
-    );
+    return _build(c, app, {
+      if (_hrsLive) kBleHrs.id,
+      if (_polarLive) kPolarPmd.id,
+    });
   }
 
   Widget _build(BuildContext c, AppState app, Set<String> liveAdapterIds) {
@@ -1179,7 +1240,9 @@ class MyDevices extends StatelessWidget {
       // The band row's dot says connected or not. That covers six different
       // problems with six different fixes, and a user cannot fix a problem the
       // app will not name — so the engine's own verdict rides alongside it.
-      status: app.isPaired ? app.engine.bandStatus : null,
+      status: app.isPaired && !_hasReplacementLink(app)
+          ? app.engine.bandStatus
+          : null,
       // This used to clear a preference and nothing else — the gate that
       // renders the pairing step is MaterialApp.home, underneath this pushed
       // screen, so the button appeared completely inert. And the gate is no
@@ -1316,6 +1379,18 @@ final List<({BandEntry entry, String blurb, Future<String?> Function(BluetoothDe
         'heart-rate sensor).',
     // Same generic notify-class pairing as the chest strap above — no key,
     // no pre-pairing step.
+    pick: null,
+  ),
+  (
+    entry: kPolarLoop,
+    blurb: 'A Polar Loop or Polar 360. No account, no cloud. Syncs heart rate, '
+        'steps and sleep; what the band works out itself (recovery, '
+        "nightly HRV) is labelled as Polar's. It pairs with one phone only: "
+        'pairing it here takes it out of the Polar app, and getting it back '
+        'there means a factory reset (the reset button under the strap, '
+        'while it is on the charger). Experimental.',
+    // Null: no key, no pre-pairing step. The bond comes from the first
+    // protected write.
     pick: null,
   ),
   (
@@ -1589,10 +1664,6 @@ class MyDevicesView extends StatelessWidget {
                 // LIVE — the first of the two buckets. Only drawn when there is
                 // something in it: a heading over nothing is the empty rung
                 // problem again, one level up.
-                if (sources.isNotEmpty) ...[
-                  Text(l?.devicesLive ?? 'LIVE', style: F.over.copyWith(color: p.ink3)),
-                  const SizedBox(height: S.x3),
-                ],
                 for (final s in sources) ...[
                   SourceRow(s, onTap: () => goto(c, DeviceDetail(s))),
                   if (s.isBand && fault != null) ...[
@@ -1600,6 +1671,13 @@ class MyDevicesView extends StatelessWidget {
                     StatusCard(fault.title, fault.reason,
                         fix: fault.fix ?? '',
                         icon: LucideIcons.bluetoothOff),
+                  ],
+                  if (s.isBand && s.connected && s.family == 'gen5') ...[
+                    const SizedBox(height: S.x2),
+                    WhoopFirmwareWarning(
+                      bandFirmware: s.bandFirmware ??
+                          l?.bandFirmwareUnavailable ?? 'Unavailable',
+                    ),
                   ],
                   const SizedBox(height: S.x3),
                 ],
@@ -1680,10 +1758,15 @@ extension _PairSection on MyDevicesView {
           consequence: hasBand || everyDayWearable
               ? null
               : phoneCounting
-                  ? (al?.devicesPhoneCountingBody ??
-                      'The phone counts steps and nothing else. Heart '
-                          'rate, sleep, recovery and temperature all abstain '
-                          'until a band is paired.')
+                  ? VitalsOnlyMode.instance.on
+                      ? (al?.devicesPhoneCountingBodyVitals ??
+                          'The phone counts steps and nothing else. Heart '
+                              'rate, sleep and temperature all abstain until '
+                              'a band is paired.')
+                      : (al?.devicesPhoneCountingBody ??
+                          'The phone counts steps and nothing else. Heart '
+                              'rate, sleep, recovery and temperature all '
+                              'abstain until a band is paired.')
                   : (al?.devicesNothingMeasuringBody ??
                       'No band is paired and no phone steps are arriving, '
                           'so every metric in the app will abstain rather '
@@ -2123,19 +2206,26 @@ class _DeviceDetailState extends State<DeviceDetail> {
   Widget build(BuildContext c) {
     final app = widget.s.isBand ? c.watch<AppState>() : null;
     // A sensor page listens to its own row only, not every AppState tick.
-    final s = widget.s.isBand
-        ? widget.s
-        : refreshedSensorSource(
-            widget.s, c.select<AppState, List<Map<String, Object?>>>((a) => a.sensors));
+    final sensors = app == null
+        ? c.select<AppState, List<Map<String, Object?>>>((a) => a.sensors)
+        : const <Map<String, Object?>>[];
+    final s = app != null
+        ? _primaryBandSource(app)
+        : refreshedSensorSource(widget.s, sensors);
     // The page can open before the band has said which generation it is; the
     // snapshot would then hide the gen5 rows for good. Read it live.
     final family = s.isBand
-        ? currentBandFamily(s.family,
-            live: app?.device.generation, stored: app?.paired?.generation)
+        ? currentBandFamily(widget.s.family, live: s.family)
         : s.family;
     return DeviceDetailView(
       s,
-      status: app?.engine.bandStatus,
+      sensorFirmwareReports: s.deviceId != null &&
+              sensors.any((row) => row['id'] == s.deviceId)
+          ? SensorFirmware.reports
+          : null,
+      status: app != null && !_hasReplacementLink(app)
+          ? app.engine.bandStatus
+          : null,
       wornOn: _wornOn,
       wornOnUnknown: _wornOnUnknown,
       // Only the gen5 counter is calibrated per wearing location.
@@ -2177,6 +2267,7 @@ class _DeviceDetailState extends State<DeviceDetail> {
         'ultrahuman' => () => _syncUltrahumanRing(c),
         'miband234' => () => _syncMiband(c),
         'pebble' => () => _syncPebble(c),
+        'polar_loop' => () => _syncPolarLoop(c),
         'colmi' => () => _syncColmiRing(c),
         'helio_strap' => () => _syncSensor(c, HelioStrapLink.instance.sync),
         'thermometer' || 'miscale_bc' || 'miscale2' =>
@@ -2245,6 +2336,7 @@ Future<void> _syncRing(BuildContext c, String? family) async {
               'Could not reach the ring. It has to be nearby, and not '
                   'connected to another app.'),
         };
+  messenger?.hideCurrentSnackBar();
   messenger?.showSnackBar(SnackBar(content: Text(message)));
 }
 
@@ -2258,6 +2350,7 @@ Future<void> _syncCorosWatch(BuildContext c) async {
   messenger?.showSnackBar(SnackBar(content: Text(uiText(c, 'Syncing…'))));
   final ok = await CorosLink.instance.sync();
   if (!c.mounted) return;
+  messenger?.hideCurrentSnackBar();
   messenger?.showSnackBar(SnackBar(
     content: Text(ok
         ? (l?.devicesSynced ?? 'Synced.')
@@ -2279,6 +2372,7 @@ Future<void> _syncGarminWatch(BuildContext c) async {
   messenger?.showSnackBar(SnackBar(content: Text(uiText(c, 'Syncing…'))));
   final ok = await GarminLink.instance.sync();
   if (!c.mounted) return;
+  messenger?.hideCurrentSnackBar();
   messenger?.showSnackBar(SnackBar(
     content: Text(ok
         ? (l?.devicesSynced ?? 'Synced.')
@@ -2300,6 +2394,7 @@ Future<void> _syncUltrahumanRing(BuildContext c) async {
       SnackBar(content: Text(l?.devicesSyncingTheRing ?? 'Syncing the ring…')));
   final ok = await UltrahumanLink.instance.sync();
   if (!c.mounted) return;
+  messenger?.hideCurrentSnackBar();
   messenger?.showSnackBar(SnackBar(
     content: Text(ok
         ? (l?.devicesSynced ?? 'Synced.')
@@ -2324,6 +2419,7 @@ Future<void> _syncMiband(BuildContext c) async {
   final keyRejected = !ok &&
       MiBand234Link.instance.lastSyncFailure ==
           MiBand234SyncFailure.keyRejected;
+  messenger?.hideCurrentSnackBar();
   messenger?.showSnackBar(SnackBar(
     content: Text(ok
         ? (l?.devicesSynced ?? 'Synced.')
@@ -2347,6 +2443,7 @@ Future<void> _syncPebble(BuildContext c) async {
       SnackBar(content: Text(l?.devicesSyncing ?? 'Syncing')));
   final ok = await PebbleLink.instance.sync();
   if (!c.mounted) return;
+  messenger?.hideCurrentSnackBar();
   messenger?.showSnackBar(SnackBar(
     content: Text(ok
         ? (l?.devicesSynced ?? 'Synced.')
@@ -2354,6 +2451,30 @@ Future<void> _syncPebble(BuildContext c) async {
         : (l?.devicesCouldNotReachCorosWatch ??
             'Could not reach it. It has to be nearby, and not connected to '
                 'another app.')),
+  ));
+}
+
+/// Sync a Polar Loop, now, because the user asked. A Loop that has not had
+/// first-time use needs the profile filled in (age and sex) before it will
+/// track anything, so that case gets its own message.
+Future<void> _syncPolarLoop(BuildContext c) async {
+  final l = AppLocalizations.of(c);
+  final messenger = ScaffoldMessenger.maybeOf(c);
+  messenger?.showSnackBar(
+      SnackBar(content: Text(l?.devicesSyncing ?? 'Syncing')));
+  final ok = await PolarLoopLink.instance.sync();
+  if (!c.mounted) return;
+  messenger?.hideCurrentSnackBar();
+  messenger?.showSnackBar(SnackBar(
+    content: Text(ok
+        ? (l?.devicesSynced ?? 'Synced.')
+        : PolarLoopLink.instance.lastSyncNeedsProfile
+            ? (l?.devicesPolarLoopNeedsProfile ??
+                'Add your age and sex in your profile first. The Loop needs '
+                    'them to start tracking.')
+            : (l?.devicesCouldNotReachCorosWatch ??
+                'Could not reach it. It has to be nearby, and not connected '
+                    'to another app.')),
   ));
 }
 
@@ -2368,6 +2489,7 @@ Future<void> _syncSensor(BuildContext c, Future<bool> Function() sync) async {
           Text(l?.devicesSyncingTheSensor ?? 'Syncing the sensor…')));
   final ok = await sync();
   if (!c.mounted) return;
+  messenger?.hideCurrentSnackBar();
   messenger?.showSnackBar(SnackBar(
     content: Text(ok
         ? (l?.devicesSynced ?? 'Synced.')
@@ -2388,6 +2510,7 @@ Future<void> _syncColmiRing(BuildContext c) async {
       SnackBar(content: Text(l?.devicesSyncingTheRing ?? 'Syncing the ring…')));
   final ok = await ColmiLink.instance.sync();
   if (!c.mounted) return;
+  messenger?.hideCurrentSnackBar();
   messenger?.showSnackBar(SnackBar(
     content: Text(ok
         ? (l?.devicesSynced ?? 'Synced.')
@@ -2603,6 +2726,8 @@ class DeviceDetailView extends StatelessWidget {
   /// null hides the row.
   final VoidCallback? onInstallImage;
 
+  final ValueListenable<Map<String, String>>? sensorFirmwareReports;
+
   const DeviceDetailView(this.s,
       {super.key,
       this.onFind,
@@ -2616,7 +2741,18 @@ class DeviceDetailView extends StatelessWidget {
       this.wornOnUnknown = false,
       this.onWearing,
       this.health,
-      this.forecast});
+      this.forecast,
+      this.sensorFirmwareReports});
+
+  Widget _firmwareRow(AppLocalizations? l, String? version) => SetRow(
+        LucideIcons.cpu,
+        C.blue,
+        s.isBand
+            ? (l?.bandFirmwareLabel ?? 'Band firmware')
+            : (l?.deviceFirmwareLabel ?? 'Firmware version'),
+        value: version ?? l?.bandFirmwareUnavailable ?? 'Unavailable',
+        chevron: false,
+      );
 
   @override
   Widget build(BuildContext c) {
@@ -2716,6 +2852,15 @@ class DeviceDetailView extends StatelessWidget {
                             chevron: false),
                         Divider(color: p.line, height: 1),
                       ],
+                      if (sensorFirmwareReports case final reports?)
+                        ValueListenableBuilder(
+                          valueListenable: reports,
+                          builder: (context, reports, _) =>
+                              _firmwareRow(l, reports[s.deviceId]),
+                        )
+                      else
+                        _firmwareRow(l, null),
+                      Divider(color: p.line, height: 1),
                       SetRow(LucideIcons.refreshCw, C.purple,
                           l?.devicesLastData ?? 'Last data',
                           value: last == null ? '' : formatDayTime(last, l),
@@ -2835,6 +2980,8 @@ class DeviceDetailView extends StatelessWidget {
                                   ?_chargeHistory(health, l),
                                 ].join(' · '),
                           chevron: false),
+                      Divider(color: p.line, height: 1),
+                      _firmwareRow(l, s.bandFirmware),
                       Divider(color: p.line, height: 1),
                       if (s.batteryPackPct case final pack?) ...[
                         SetRow(LucideIcons.batteryCharging, C.green,
@@ -2990,7 +3137,7 @@ Future<int?> _pickWearing(BuildContext c) async {
     builder: (sheet) => SafeArea(
       child: Padding(
         padding: const EdgeInsets.fromLTRB(S.x4, 0, S.x4, S.x4),
-        child: Column(mainAxisSize: MainAxisSize.min, children: [
+        child: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [
           Text(l?.devicesWornSheetTitle ?? 'Where do you wear it?',
               style: F.t2.copyWith(color: p.ink)),
           const SizedBox(height: S.x3),
@@ -3022,14 +3169,23 @@ Future<int?> _pickWearing(BuildContext c) async {
                     sub: sub, chevron: false),
               ),
             ),
-        ]),
+        ])),
       ),
     ),
   );
   if (chosen == null) return null;
   // 0 rows = the device row is gone (an unpair raced the sheet).
-  final saved = await LocalDb.setDeviceWearing(chosen);
-  return saved > 0 ? chosen : null;
+  int saved = 0;
+  try {
+    saved = await LocalDb.setDeviceWearing(chosen);
+  } catch (_) {}
+  if (saved > 0) return chosen;
+  if (c.mounted) {
+    ScaffoldMessenger.maybeOf(c)?.showSnackBar(SnackBar(
+        content: Text(l?.devicesRequestNotSaved ??
+            'That request could not be saved. Please try again.')));
+  }
+  return null;
 }
 
 /// "Thu 4 Sep, 07:12" — local, which is what every day label in this app is.

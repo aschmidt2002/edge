@@ -88,11 +88,11 @@ void main() {
   });
 
   group('wearables fill every day (the active wearable)', () {
-    test('the seven columned entries are found (control for the loops below)',
+    test('the eight columned entries are found (control for the loops below)',
         () {
       // helio_strap's column is the declaration-built one (sparseColumn).
       expect({for (final e in _columnEntries()) e.id}, {'garmin', 'pebble',
-          'miband234', 'ultrahuman', 'colmi', 'oura', 'helio_strap'});
+          'miband234', 'ultrahuman', 'colmi', 'oura', 'helio_strap', 'polar_loop'});
     });
 
     test('Oura: the rows read off kOuraColumn, with their captions', () {
@@ -315,7 +315,7 @@ void main() {
         reason: 'vacuity control: some reason keys were found');
     final arbs = Directory('lib/l10n').listSync().whereType<File>().where(
         (f) => RegExp(r'app_\w+\.arb$').hasMatch(f.path));
-    expect(arbs.length, 8);
+    expect(arbs.length, 9);
     for (final f in arbs) {
       final arb = jsonDecode(f.readAsStringSync()) as Map<String, dynamic>;
       final bad = [

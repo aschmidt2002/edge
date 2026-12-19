@@ -20,11 +20,14 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../../l10n/app_localizations.dart';
 import '../../state/prefs.dart';
 import '../grammar.dart';
+import '../screens/home_screen.dart' show unitsOf;
 import '../theme.dart';
 import 'catalogue.dart';
 import 'ghost.dart';
 import 'live.dart';
-import 'summary.dart' show Arch, archOf;
+import 'routines.dart';
+import 'summary.dart'
+    show Arch, archOf, carriedWeightStepper, stepStrengthLoad;
 
 /// The window the calorie estimate is quoted over — the same one
 /// [ActivityRow] uses in the picker, so a row and this screen agree.
@@ -71,7 +74,14 @@ const kIntervalPresets = <(int, int, int)>[
 class _ActivitySetupState extends State<ActivitySetup> {
   late bool private = widget.a.private;
 
-  // Interval config — only read for Track.interval. Defaults match the old
+  /// Whether this session runs as work/rest intervals. On by default for a
+  /// sport that IS intervals (HIIT, Jump rope); opt-in for anything else, so
+  /// you can overlay rounds on a run or a ride without it being its own sport
+  /// (requested). Everything below reads this flag, not the track.
+  late bool _interval = widget.a.track == Track.interval;
+
+  // Interval config — read whenever [_interval] is on, whatever the track.
+  // Defaults match the old
   // hardcoded 45/30/8 CrossFit assumption, which every interval activity
   // (Jump rope, Kettlebell, HIIT, Circuit training too) used to be stuck
   // with regardless of what it actually was.
@@ -98,6 +108,11 @@ class _ActivitySetupState extends State<ActivitySetup> {
     if (r != null && mounted) setState(() => _ghost = r.picked);
   }
 
+  /// The weight carried, in kg — only read for [loadCarried] activities. Opens
+  /// on the last one used; zero is "not entered" and is never stored.
+  double _packKg =
+      double.tryParse(Prefs.getString(Prefs.loadCarriedLast, '')) ?? 0;
+
   /// Buzz the band at every work/rest change (see [Prefs.intervalBuzz]).
   bool _buzz = Prefs.getBool(Prefs.intervalBuzz, true);
 
@@ -116,21 +131,30 @@ class _ActivitySetupState extends State<ActivitySetup> {
   bool _starting = false;
   bool _refused = false;
 
+  late final _routines = archOf(widget.a) == Arch.strength
+      ? decodeRoutines(Prefs.getString(Prefs.routines, ''))
+      : const <List<String>>[];
+
   /// Open the session in the app FIRST, then the screen. The screen used to
   /// be pushed on its own, so a "live" workout ran its own clock while the
   /// app recorded nothing and `sessions` gained no row.
-  Future<void> _start() async {
+  Future<void> _start([List<String>? routine]) async {
     if (_starting) return;
     setState(() => _starting = true);
     final start = widget.host.onStart;
-    final ok = start == null || await start(widget.a);
+    bool ok;
+    try {
+      ok = start == null || await start(widget.a);
+    } catch (_) {
+      ok = false;
+    }
     if (!mounted) return;
     setState(() {
       _starting = false;
       _refused = !ok;
     });
     if (!ok) return;
-    final interval = widget.a.track == Track.interval;
+    final interval = _interval;
     if (interval) {
       Prefs.setString(Prefs.intervalLast, '$_workSec,$_restSec,$_rounds');
     }
@@ -145,6 +169,13 @@ class _ActivitySetupState extends State<ActivitySetup> {
           restSec: interval ? _restSec : null,
           rounds: interval ? _rounds : null);
       if (_ghost != null) LiveDraft.current?.put('ghost_id', _ghost!.id);
+      // A ruck started on the dash keeps the weight remembered from the last
+      // one that had a pack.
+      if (loadCarried.contains(widget.a.name) && _packKg > 0) {
+        Prefs.setString(Prefs.loadCarriedLast, '$_packKg');
+        LiveDraft.current?.put('load_kg', _packKg);
+      }
+      if (routine != null) LiveDraft.current?.put('exercise_plan', routine);
     }
     await Navigator.of(context).pushReplacement(MaterialPageRoute(
       // Passed straight through too, not just via the draft above: a caller
@@ -182,6 +213,7 @@ class _ActivitySetupState extends State<ActivitySetup> {
     final l = AppLocalizations.of(c);
     final a = widget.a;
     final est = a.kcal(widget.weightKg, _estimateMin);
+    final units = unitsOf(c);
 
     return Scaffold(
       backgroundColor: p.bg,
@@ -194,6 +226,10 @@ class _ActivitySetupState extends State<ActivitySetup> {
             ),
             Expanded(
               child: ListView(
+                // Short list: build all of it, so the Start button exists for
+                // the guide's anchor even when a long label or large text
+                // pushes it below the fold.
+                cacheExtent: 2000,
                 padding: const EdgeInsets.fromLTRB(S.x4, 0, S.x4, S.x10),
                 children: [
                   Center(
@@ -296,7 +332,68 @@ class _ActivitySetupState extends State<ActivitySetup> {
                         l),
                   ]),
                 ),
-                if (a.track == Track.interval) ...[
+                if (loadCarried.contains(a.name)) ...[
+                  const SizedBox(height: S.x4),
+                  Surface(
+                    pad: const EdgeInsets.symmetric(horizontal: S.x4),
+                    child: carriedWeightStepper(
+                        p,
+                        l,
+                        _packKg,
+                        units,
+                        (d) => setState(() =>
+                            _packKg = stepStrengthLoad(_packKg, d, units))),
+                  ),
+                ],
+                if (_routines.isNotEmpty) ...[
+                  const SizedBox(height: S.x4),
+                  Surface(
+                    pad: const EdgeInsets.symmetric(horizontal: S.x4),
+                    child: Column(children: [
+                      for (var i = 0; i < _routines.length; i++) ...[
+                        Pressable(
+                          onTap: _starting ? null : () => _start(_routines[i]),
+                          child: _row(
+                              p,
+                              LucideIcons.dumbbell,
+                              [
+                                for (final k in _routines[i])
+                                  exerciseByKey(k)?.labelFor(
+                                          Localizations.localeOf(c)
+                                              .languageCode) ??
+                                      k
+                              ].join(', '),
+                              l?.activityRoutineStart ?? 'Start this routine',
+                              null),
+                        ),
+                        if (i < _routines.length - 1)
+                          Divider(color: p.line, height: 1),
+                      ],
+                    ]),
+                  ),
+                ],
+                // A measured/route sport (a run, a ride) can be run as
+                // intervals — opt in here, and the work/rest/rounds config
+                // below appears. Only where liveFor hosts the overlay: a toggle
+                // on strength/laps/match would do nothing (AGENTS.md §4.1).
+                // Interval sports skip the toggle: for them it is always on and
+                // the config shows straight away.
+                if (intervalOverlayAvailable(a)) ...[
+                  const SizedBox(height: S.x4),
+                  Surface(
+                    pad: const EdgeInsets.symmetric(horizontal: S.x4),
+                    child: _toggle(
+                        p,
+                        LucideIcons.timer,
+                        l?.activitySetupAddIntervalsLabel ?? 'Add intervals',
+                        l?.activitySetupAddIntervalsDetail ??
+                            'Run this as timed work and rest rounds',
+                        _interval,
+                        () => setState(() => _interval = !_interval),
+                        l),
+                  ),
+                ],
+                if (_interval) ...[
                   const SizedBox(height: S.x4),
                   Surface(
                     pad: const EdgeInsets.symmetric(
@@ -400,13 +497,15 @@ class _ActivitySetupState extends State<ActivitySetup> {
                     icon: LucideIcons.circleAlert,
                   ),
                 ],
-                const SizedBox(height: S.x8),
-                BigButton(l?.activitySetupStart ?? 'Start',
-                    icon: LucideIcons.play,
-                    color: a.color,
-                    onTap: _starting ? null : _start),
                 ],
               ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(S.x4, S.x2, S.x4, S.x4),
+              child: BigButton(l?.activitySetupStart ?? 'Start',
+                  icon: LucideIcons.play,
+                  color: a.color,
+                  onTap: _starting ? null : _start),
             ),
           ],
         ),
@@ -474,8 +573,8 @@ class _ActivitySetupState extends State<ActivitySetup> {
           counterButton(p, LucideIcons.minus, p.ink2,
               l?.activityLiveDecrease(label) ?? '$label down', down,
               size: 32),
-          SizedBox(
-              width: 56,
+          ConstrainedBox(
+              constraints: const BoxConstraints(minWidth: 56),
               child: Text(value,
                   textAlign: TextAlign.center,
                   style: F.body.copyWith(color: p.ink))),
@@ -487,9 +586,9 @@ class _ActivitySetupState extends State<ActivitySetup> {
 
   Widget _toggle(P p, IconData i, String n, String s, bool on,
           VoidCallback onTap, AppLocalizations? l) =>
-      Pressable(
-        semanticLabel:
-            '$n, ${on ? (l?.stateOn ?? 'On') : (l?.stateOff ?? 'Off')}',
+      Semantics(
+        toggled: on,
+        child: Pressable(
         onTap: onTap,
         child: Padding(
           padding: const EdgeInsets.symmetric(vertical: S.x3),
@@ -526,5 +625,5 @@ class _ActivitySetupState extends State<ActivitySetup> {
             ),
           ]),
         ),
-      );
+      ));
 }

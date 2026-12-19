@@ -30,8 +30,11 @@ import es.antonborri.home_widget.HomeWidgetProvider
  * ring) and a narrow single row (2x1: Recovery alone with its band). On
  * Android 12+ the launcher picks by live size; below that we choose from the
  * widget's min width and height.
+ *
+ * Open so VitalsWidgetProvider can fill the same faces with Resting HR · HRV ·
+ * Sleep; with Settings › Vitals only on, this widget draws that face too.
  */
-class OpenStrapWidgetProvider : HomeWidgetProvider() {
+open class OpenStrapWidgetProvider : HomeWidgetProvider() {
 
     override fun onUpdate(
         context: Context,
@@ -57,6 +60,7 @@ class OpenStrapWidgetProvider : HomeWidgetProvider() {
         id: Int,
         prefs: SharedPreferences,
     ) {
+        val f = face(prefs)
         val views: RemoteViews = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             // The launcher takes the closest size that FITS; on a tie the
             // first entry wins, so the two-row faces come first. 90dp, not
@@ -64,10 +68,10 @@ class OpenStrapWidgetProvider : HomeWidgetProvider() {
             // those must not drop to the one-row face.
             RemoteViews(
                 linkedMapOf(
-                    SizeF(110f, 90f) to build(context, prefs, Face.SMALL),
-                    SizeF(250f, 90f) to build(context, prefs, Face.WIDE),
-                    SizeF(180f, 40f) to build(context, prefs, Face.LINE),
-                    SizeF(110f, 40f) to build(context, prefs, Face.LINE_NARROW),
+                    SizeF(110f, 90f) to f.build(context, prefs, Face.SMALL),
+                    SizeF(250f, 90f) to f.build(context, prefs, Face.WIDE),
+                    SizeF(180f, 40f) to f.build(context, prefs, Face.LINE),
+                    SizeF(110f, 40f) to f.build(context, prefs, Face.LINE_NARROW),
                 ),
             )
         } else {
@@ -79,13 +83,13 @@ class OpenStrapWidgetProvider : HomeWidgetProvider() {
                 minW in 1..249 -> Face.SMALL
                 else -> Face.WIDE
             }
-            build(context, prefs, face)
+            f.build(context, prefs, face)
         }
         manager.updateAppWidget(id, views)
     }
 
     /** Which face. Same ids in every layout; only what is shown differs. */
-    private enum class Face(val layout: Int, val dialDp: Int, val strokeDp: Float) {
+    internal enum class Face(val layout: Int, val dialDp: Int, val strokeDp: Float) {
         WIDE(R.layout.widget_openstrap, 44, 6f),
         SMALL(R.layout.widget_openstrap_small, 30, 4.5f),
         LINE(R.layout.widget_openstrap_line, 28, 3.5f),
@@ -94,8 +98,9 @@ class OpenStrapWidgetProvider : HomeWidgetProvider() {
         val line: Boolean get() = this == LINE || this == LINE_NARROW
     }
 
-    /** One ring's three views and the icon that goes in its dial. */
-    private class Slot(
+    /** One ring's three views and the icon that goes in its dial. The views
+     *  are positions (left, middle, right), whichever ring fills them. */
+    internal class Slot(
         val key: String,
         val label: String,
         val iconRes: Int,
@@ -105,7 +110,7 @@ class OpenStrapWidgetProvider : HomeWidgetProvider() {
         val sub: Int,
     )
 
-    private val slots = listOf(
+    internal open val slots = listOf(
         Slot("recovery", "RECOVERY", R.drawable.ic_widget_recovery,
             R.id.dial_recovery, R.id.cap_recovery, R.id.val_recovery, R.id.sub_recovery),
         Slot("strain", "STRAIN", R.drawable.ic_widget_strain,
@@ -114,7 +119,16 @@ class OpenStrapWidgetProvider : HomeWidgetProvider() {
             R.id.dial_sleep, R.id.cap_sleep, R.id.val_sleep, R.id.sub_sleep),
     )
 
-    private fun build(context: Context, prefs: SharedPreferences, face: Face): RemoteViews {
+    /**
+     * Who draws this widget. Settings › Vitals only publishes no recovery or
+     * strain ring (`vitals_only`, with both slots empty), so the main widget
+     * draws the Vitals widget's face — Resting HR · HRV · Sleep — as Today's
+     * tile does in the app.
+     */
+    internal open fun face(prefs: SharedPreferences): OpenStrapWidgetProvider =
+        if (prefs.getBoolean("vitals_only", false)) VitalsWidgetProvider() else this
+
+    internal fun build(context: Context, prefs: SharedPreferences, face: Face): RemoteViews {
         val w = StrapWidgets
         val pal = w.pal(prefs)
 
@@ -128,28 +142,20 @@ class OpenStrapWidgetProvider : HomeWidgetProvider() {
         views.setInt(R.id.widget_root, "setBackgroundResource", pal.bgRes)
         views.setOnClickPendingIntent(R.id.widget_root, w.openAppIntent(context))
 
-        // Recovery wears its band's colour (from the published tier — the
-        // cut-offs are never re-derived here), the other two their domain accent.
-        val tier = w.readInt(prefs, "readiness_tier", -1)
         var gap: Pair<String, String>? = null
 
-        for (slot in slots) {
-            // The narrow row is Recovery alone: the other two slots go.
-            if (face == Face.LINE_NARROW && slot.key != "recovery") {
-                views.setViewVisibility(slotContainer(slot.key), View.GONE)
+        for ((i, slot) in slots.withIndex()) {
+            // The narrow row is the first ring alone: the other two slots go.
+            if (face == Face.LINE_NARROW && i > 0) {
+                views.setViewVisibility(slotContainer(i), View.GONE)
                 continue
             }
-            val r = w.ring(prefs, slot.key)
-            val accent = when (slot.key) {
-                "recovery" -> w.tierColor(tier, pal)
-                "strain" -> pal.move
-                else -> pal.sleep
-            }
-            val tint = r.color(accent, pal)
+            val r = ring(prefs, slot.key)
+            val tint = r.color(accent(slot.key, prefs, pal), pal)
             views.setImageViewBitmap(
                 slot.dial,
-                w.dialBitmap(
-                    context, face.dialDp, face.strokeDp, pal.track, tint, r.frac, slot.iconRes,
+                dial(
+                    context, prefs, slot, r, face.dialDp, face.strokeDp, pal, tint,
                     iconScale = if (face.line) 0.5f else 0.42f,
                 ),
             )
@@ -165,7 +171,7 @@ class OpenStrapWidgetProvider : HomeWidgetProvider() {
             views.setTextColor(slot.value, if (r.measured) pal.ink else pal.ink2)
             if (face == Face.WIDE || (face == Face.LINE_NARROW && r.sub.isNotEmpty())) {
                 views.setViewVisibility(slot.sub, View.VISIBLE)
-                views.setTextViewText(slot.sub, r.sub)
+                views.setTextViewText(slot.sub, sub(prefs, slot, r))
                 views.setTextColor(slot.sub, pal.inkMuted)
             }
             if (gap == null && r.why.isNotEmpty()) gap = slot.label to r.why
@@ -186,10 +192,42 @@ class OpenStrapWidgetProvider : HomeWidgetProvider() {
         return views
     }
 
-    private fun slotContainer(key: String): Int = when (key) {
-        "strain" -> R.id.slot_strain
-        else -> R.id.slot_sleep
-    }
+    /** The container of the ring in position [i] (1 middle, 2 right). */
+    private fun slotContainer(i: Int): Int = if (i == 1) R.id.slot_strain else R.id.slot_sleep
+
+    /** The ring [key] as published; the Vitals widget reads its sleep ring
+     *  against your average instead. */
+    internal open fun ring(prefs: SharedPreferences, key: String): StrapWidgets.RingData =
+        StrapWidgets.ring(prefs, key)
+
+    /** The dial bitmap for [slot]: the plain arc here; the Vitals widget
+     *  draws its two gauges instead. */
+    internal open fun dial(
+        context: Context,
+        prefs: SharedPreferences,
+        slot: Slot,
+        r: StrapWidgets.RingData,
+        sizeDp: Int,
+        strokeDp: Float,
+        pal: StrapWidgets.Pal,
+        tint: Int,
+        iconScale: Float = 0.42f,
+    ): android.graphics.Bitmap =
+        StrapWidgets.dialBitmap(
+            context, sizeDp, strokeDp, pal.track, tint, r.frac, slot.iconRes, iconScale,
+        )
+
+    /** The line under the number: what Dart published for the ring. */
+    internal open fun sub(prefs: SharedPreferences, slot: Slot, r: StrapWidgets.RingData): String = r.sub
+
+    /** Recovery wears its band's colour (from the published tier — the
+     *  cut-offs are never re-derived here), the other two their domain accent. */
+    internal open fun accent(key: String, prefs: SharedPreferences, pal: StrapWidgets.Pal): Int =
+        when (key) {
+            "recovery" -> StrapWidgets.tierColor(StrapWidgets.readInt(prefs, "readiness_tier", -1), pal)
+            "strain" -> pal.move
+            else -> pal.sleep
+        }
 
     private fun buildNoData(context: Context, pal: StrapWidgets.Pal, line: Boolean): RemoteViews =
         StrapWidgets.noData(context, pal, line)

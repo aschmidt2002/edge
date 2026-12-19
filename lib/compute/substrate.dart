@@ -583,21 +583,10 @@ class Substrate {
   /// per day.
   (List<double>, List<double>) _filterRr(int startSec, int endSec) {
     final loMs = startSec * 1000.0, hiMs = endSec * 1000.0;
-    var n = 0;
-    for (var i = 0; i < rrMs.length; i++) {
-      final t = rrTsMs[i];
-      if (t >= loMs && t < hiMs) n++;
-    }
-    final ts = Float64List(n), rr = Float64List(n);
-    var j = 0;
-    for (var i = 0; i < rrMs.length; i++) {
-      final t = rrTsMs[i];
-      if (t >= loMs && t < hiMs) {
-        ts[j] = t;
-        rr[j] = rrMs[i];
-        j++;
-      }
-    }
+    // rrTsMs is non-decreasing (monotonizeBeatAxis), so two binary searches.
+    final lo = lowerBound(rrTsMs, loMs), hi = lowerBound(rrTsMs, hiMs);
+    final ts = Float64List.fromList(rrTsMs.sublist(lo, hi));
+    final rr = Float64List.fromList(rrMs.sublist(lo, hi));
     return (ts, rr);
   }
 
@@ -717,8 +706,11 @@ Substrate decodeSubstrate(List<String> hexes) {
   final decoder = proto.FirmwareAwareR24Decoder();
   for (final hex in hexes) {
     proto.R24? r;
+    int? cand;
     try {
-      r = decoder.decode(proto.hexToBytes(hex));
+      final bytes = proto.hexToBytes(hex);
+      r = decoder.decode(bytes);
+      cand = proto.parseV24Status(bytes)?.temperatureCandidateRaw;
     } catch (_) {
       r = null;
     }
@@ -733,7 +725,7 @@ Substrate decodeSubstrate(List<String> hexes) {
     // nothing this path can use. Same refusal as `LocalDb._decodeOneHzSample`.
     if (r != null && r.histVersion == 25) continue;
     if (r != null && r.tsEpoch > 0) {
-      recs.add(_Rec(r));
+      recs.add(_Rec(r, cand));
       continue;
     }
     final live = proto.realtimeRr(hex);
@@ -769,12 +761,9 @@ Substrate decodeSubstrate(List<String> hexes) {
     }
     spo2Red[i] = r.spo2RedRaw;
     spo2Ir[i] = r.spo2IrRaw;
-    // both deprecated: neither field is what its name says. still filled here so
-    // the substrate keeps round-tripping, but _daySkinTempCurve and the
-    // fit_quality diagnostic both derive from them and shouldn't — separate fix,
-    // it moves user-facing output and needs an algo version bump.
-    // ignore: deprecated_member_use
-    skinTemp[i] = r.skinTempRaw;
+    // The temperature channel is the v24 u16@72 candidate (relative), 0 =
+    // absent. R24.skinTempRaw (u16@68) is not a temperature and is not read.
+    skinTemp[i] = recs[i].cand ?? 0;
     // ignore: deprecated_member_use
     skinContact[i] = r.skinContact;
     // RR beats: placed at their MEASURED instant (`beatTimesMs` — the record's
@@ -1113,7 +1102,9 @@ int _localHourStart(int ts) {
 class _Rec {
   final proto.R24 r;
   final int ts;
-  _Rec(this.r) : ts = r.tsEpoch;
+  // v24 u16 @72 (relative temperature candidate), null without the v24 tail.
+  final int? cand;
+  _Rec(this.r, [this.cand]) : ts = r.tsEpoch;
 }
 
 class _Beat {
@@ -1302,6 +1293,8 @@ List<PhysioDay> calendarDays(
   final onlyTarget = recordTargetOnly && targetDay != null;
   try {
   var guard = 0;
+  final baseAcc = <double>[];
+  var baseUpTo = 0;
   while (dayStart < dataEnd && guard++ < 400) {
     final dayEnd = _nextLocalMidnight(dayStart);
     final cs = math.max(dayStart, dataStart);
@@ -1361,22 +1354,20 @@ List<PhysioDay> calendarDays(
         tzOffsetResolver: tzOffset,
       );
       // Daytime HR baseline = valid HR before the nocturnal search window.
-      final base = <double>[for (var i = 0; i < loS; i++) if (hr[i] > 0) hr[i]];
-      final hrBaseline = base.length >= 60 ? base : null;
+      for (; baseUpTo < loS; baseUpTo++) {
+        if (hr[baseUpTo] > 0) baseAcc.add(hr[baseUpTo]);
+      }
+      final hrBaseline = baseAcc.length >= 60 ? baseAcc : null;
       final accelSlice = accel.sublist(loS, hiS);
       final hrSlice = hr.sublist(loS, hiS);
       // RR beats within the search slice (absolute ms) for RMSSD-based staging.
       final s0 = sub.tsSec[loS.clamp(0, sub.length - 1)] * 1000;
       final s1 = sub.tsSec[(hiS - 1).clamp(0, sub.length - 1)] * 1000;
-      final rrMsSeg = <double>[];
-      final rrTsSeg = <double>[];
-      for (var k = 0; k < sub.rrMs.length; k++) {
-        final t = sub.rrTsMs[k];
-        if (t >= s0 && t <= s1) {
-          rrMsSeg.add(sub.rrMs[k]);
-          rrTsSeg.add(t);
-        }
-      }
+      final rrLo = lowerBound(sub.rrTsMs, s0.toDouble());
+      final rrHi = lowerBound(sub.rrTsMs, s1.toDouble(),
+          compare: (a, b) => a <= b ? -1 : 1);
+      final rrMsSeg = sub.rrMs.sublist(rrLo, rrHi);
+      final rrTsSeg = sub.rrTsMs.sublist(rrLo, rrHi);
 
       ana.SleepSegmentation s;
       String src;

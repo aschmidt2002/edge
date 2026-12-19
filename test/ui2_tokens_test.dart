@@ -90,7 +90,10 @@ final _rules = <_Rule>[
     'Pressable is the only gesture primitive and Scrubber the only drag — they '
         'are what apply the 44 pt minimum and the slider semantics, so a call '
         'site that bypasses them is a call site that opts out of them.',
-    allow: {_gestureFile, 'lib/ui2/guides/live_guide_overlay.dart', 'lib/ui2/skeleton/skeleton.dart'},
+    // stopwatch.dart: Pressable has no double-tap, and the Start/Stop/Lap/Reset
+    // buttons (Pressable via BigButton) carry the same actions for screen
+    // readers, so the double-tap is a shortcut, not the only way in.
+    allow: {_gestureFile, 'lib/ui2/guides/live_guide_overlay.dart', 'lib/ui2/skeleton/skeleton.dart', 'lib/ui2/activity/stopwatch.dart'},
   ),
 ];
 
@@ -223,6 +226,14 @@ const _notComponents = {
   // Ghost run: live panel and summary cards read old routes through a loader
   // and own a race (GhostPanel is pumped by test/ghost_live_test.dart).
   'GhostLive', 'GhostPanel', 'GhostSummary', 'GhostSummaryCard',
+  // Live basemap: fetches tiles over the network, so a gallery case would
+  // make the sweeps depend on a server (pumped by ui2_activity_test.dart).
+  'LiveRouteMap',
+  // settings dialog, pumped by test/hr_alert_dialog_test.dart
+  'HrAlertDialog',
+  // Compare two days: a pushed screen that loads two stored days through the
+  // repository, so a gallery case would need a database.
+  'CompareDays',
   // shell and routing
   'AppShell', 'Domain', 'GalleryScreen',
   // Edge+ training plans: Scaffold routes that read Prefs and the database.
@@ -238,6 +249,16 @@ const _notComponents = {
   // phase by phase.
   'EcgEntryCard', 'EcgHomeScreen', 'EcgCaptureScreen', 'EcgDetailScreen',
   'EcgWristSheet',
+  // Focus timer: a screen wired to AppState's timer and the band, reached from Wellness.
+  'FocusTimerScreen',
+  // stopwatch screen: a full screen, pumped by test/stopwatch_format_test.dart
+  'StopwatchScreen',
+  // Trends custom chart: a full screen that reads the database; its math is
+  // covered by test/custom_chart_math_test.dart
+  'CustomChartScreen',
+  // Voice cues settings: a Scaffold route that fetches the voice list and
+  // downloads packs; pumped by test/voice/voice_cues_screen_test.dart.
+  'VoiceCuesScreen',
   // onboarding routes
   'BootSplash', 'WelcomeScreen', 'WelcomeView', 'PairingScreen', 'PairingView',
   'ProfileSetupScreen', 'ProfileSetupView',
@@ -247,6 +268,10 @@ const _notComponents = {
   // the weather integration on, asks the network. conditions_test.dart pumps
   // it against a fake repository.
   'ConditionsNote',
+  // The Sleep tab's bedtime/wake taps: they write the pending start and the
+  // sleep window through AppState and the database.
+  // sleep_live_tap_widget_test.dart pumps it against a test store.
+  'SleepLiveTap',
   // profile routes
   'ProfileHome', 'ProfileHomeView', 'MoreSettings', 'MoreSettingsView',
   'NotificationSettings', 'NotificationSettingsView', 'EditProfile',
@@ -384,9 +409,12 @@ const _notComponents = {
   // The ROWS both are built out of — `nap_row`, `nap_row_none`,
   // `nap_unjudged`, `finding_row`, `finding_row_plain` — are in the gallery.
   'NapsScreen', 'FindingsLog',
-  // a live session — a stateful screen with a clock, per archetype
+  // a live session — a stateful screen with a clock, per archetype.
+  // `IntervalOverlay` is the same: it owns a timer and reads/writes the live
+  // draft, and only runs inside a measured session — the engine behind it is
+  // pumped by interval_engine_test.dart.
   'LiveShell', 'LiveTick', 'LiveMeasured', 'LiveStrength', 'LiveSwim',
-  'LiveFlow', 'LiveMatch', 'LiveInterval',
+  'LiveFlow', 'LiveMatch', 'LiveInterval', 'IntervalOverlay',
   // the activity flow: pick → set up → do → summarise → share
   'ActivityPicker', 'ActivitySetup', 'ActivitySummary', 'ShareSheet',
   // The two write routes for a session the band did not capture as it

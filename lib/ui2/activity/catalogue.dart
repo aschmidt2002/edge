@@ -101,6 +101,17 @@ class Activity {
   String localizedName(AppLocalizations? l) => catalogueName(l, name);
 }
 
+/// Activities whose point is the weight carried. The setup screen asks for it
+/// and the session keeps it (`sessions.load_kg`), because it changes from one
+/// outing to the next and nothing can measure it.
+const loadCarried = {'Rucking', 'Treadmill ruck'};
+
+/// Activities done on a machine that shows its own distance. Nothing in this
+/// app can measure it, so the summary takes what the machine said, typed by
+/// the user, and keeps it apart from any measured distance
+/// (`sessions.entered_distance_m`).
+const distanceEntered = {'Treadmill ruck'};
+
 class ActGroup {
   final String name;
   final IconData icon;
@@ -128,7 +139,18 @@ const activityLibrary = <ActGroup>[
         gps: true, gait: true),
     Activity('Walking', LucideIcons.footprints, C.teal, Track.distance, 3.5,
         gps: true, gait: true),
+    // No MET: no compendium row is confirmable from this repo, and a number
+    // borrowed from plain walking would be a stand-in. HR-based estimate applies.
+    // No gait flag: poles change the arm swing the step counter relies on.
+    Activity('Nordic walking', LucideIcons.footprints, C.teal, Track.distance,
+        null,
+        gps: true),
     Activity('Hiking', LucideIcons.mountainSnow, C.green, Track.distance, 6.0,
+        gps: true, gait: true),
+    // Compendium 17010, backpacking. One flat rate, so it reads the same for
+    // a light pack and a heavy one: the pack weight is stored on the session
+    // ([loadCarried]) and is not yet part of any estimate.
+    Activity('Rucking', LucideIcons.backpack, C.green, Track.distance, 7.0,
         gps: true, gait: true),
     Activity('Cycling', LucideIcons.bike, C.blue, Track.distance, 8.0,
         gps: true),
@@ -142,6 +164,11 @@ const activityLibrary = <ActGroup>[
     // this app and a wrist cannot measure indoor distance, so the session is
     // its heart rate and its clock.
     Activity('Treadmill', LucideIcons.footprints, C.green, Track.duration, 8.3, gait: true),
+    // The indoor ruck, split off the way Treadmill is from Running: no route,
+    // so its distance is what the belt's display said ([distanceEntered]).
+    Activity(
+        'Treadmill ruck', LucideIcons.backpack, C.green, Track.duration, 7.0,
+        gait: true),
     Activity('Jump rope', LucideIcons.circleDashed, C.red, Track.interval, 12.3),
   ]),
   ActGroup('Strength', LucideIcons.dumbbell, [
@@ -160,6 +187,7 @@ const activityLibrary = <ActGroup>[
   ]),
   ActGroup('Sports', LucideIcons.trophy, [
     Activity('Football', LucideIcons.volleyball, C.green, Track.duration, 8.0),
+    Activity('Soccer', LucideIcons.volleyball, C.green, Track.duration, 8.0),
     Activity('Basketball', LucideIcons.volleyball, C.orange, Track.duration, 8.0),
     Activity('Cricket', LucideIcons.target, C.green, Track.duration, 5.0),
     Activity('Tennis', LucideIcons.volleyball, C.yellow, Track.duration, 7.3),
@@ -439,7 +467,7 @@ class ExerciseDef {
       : localizedLabels[languageCode] ?? label;
 
   bool matches(String query, String languageCode) {
-    final q = query.trim().toLowerCase();
+    final q = searchFold(query.trim());
     if (q.isEmpty) return true;
     return <String>{
       labelFor(languageCode),
@@ -450,8 +478,34 @@ class ExerciseDef {
       ...secondaryMuscles,
       ...equipment,
       category,
-    }.any((v) => v.toLowerCase().contains(q));
+    }.any((v) => searchFold(v).contains(q));
   }
+}
+
+const _searchFoldMap = {
+  'à': 'a', 'á': 'a', 'â': 'a', 'ã': 'a', 'ä': 'a', 'å': 'a', 'ā': 'a',
+  'ç': 'c', 'è': 'e', 'é': 'e', 'ê': 'e', 'ë': 'e', 'ē': 'e',
+  'ì': 'i', 'í': 'i', 'î': 'i', 'ï': 'i', 'ī': 'i', 'ñ': 'n',
+  'ò': 'o', 'ó': 'o', 'ô': 'o', 'õ': 'o', 'ö': 'o', 'ø': 'o', 'ō': 'o',
+  'ù': 'u', 'ú': 'u', 'û': 'u', 'ü': 'u', 'ū': 'u', 'ý': 'y', 'ÿ': 'y',
+  'ß': 'ss', 'œ': 'oe', 'æ': 'ae',
+};
+
+/// Lowercases [s] and drops Latin accents, so a search typed without them
+/// ("elevacao", "souleve") still finds "Elevação" or "Soulevé". Fold both
+/// the query and the text it is compared with. Accents typed as a separate
+/// combining mark (U+0300 to U+036F, such as "e" followed by U+0301) are
+/// dropped too, so
+/// decomposed and precomposed text fold the same way.
+String searchFold(String s) {
+  final lower = s.toLowerCase();
+  final out = StringBuffer();
+  for (final r in lower.runes) {
+    if (r >= 0x300 && r <= 0x36F) continue;
+    final ch = String.fromCharCode(r);
+    out.write(_searchFoldMap[ch] ?? ch);
+  }
+  return out.toString();
 }
 
 final _russianExerciseLocalizations = lookupAppLocalizations(
@@ -469,6 +523,8 @@ const _edgeExerciseLibrary = <ExerciseDef>[
       'de': 'Bankdrücken',
       'es': 'Press de banca',
       'fr': 'Développé couché',
+
+      'pt': 'Supino reto',
     },
   ),
   ExerciseDef(
@@ -483,6 +539,8 @@ const _edgeExerciseLibrary = <ExerciseDef>[
       'de': 'Schrägbankdrücken mit Kurzhanteln',
       'es': 'Press inclinado con mancuernas',
       'fr': 'Développé incliné haltères',
+
+      'pt': 'Supino inclinado com halteres',
     },
   ),
   ExerciseDef(
@@ -495,6 +553,8 @@ const _edgeExerciseLibrary = <ExerciseDef>[
       'de': 'Fliegende am Kabelzug',
       'es': 'Aperturas en polea',
       'fr': 'Écarté à la poulie',
+
+      'pt': 'Crucifixo no cabo',
     },
   ),
   ExerciseDef(
@@ -504,7 +564,12 @@ const _edgeExerciseLibrary = <ExerciseDef>[
     category: 'Chest',
     equipment: ['none (bodyweight exercise)'],
     aliases: ['push up', 'push-ups', 'press-up'],
-    localizedLabels: {'de': 'Liegestütz', 'es': 'Flexión', 'fr': 'Pompe'},
+    localizedLabels: {
+      'de': 'Liegestütz',
+      'es': 'Flexión',
+      'fr': 'Pompe',
+      'pt': 'Flexão de braço',
+    },
     bodyweight: true,
   ),
   ExerciseDef(
@@ -518,6 +583,8 @@ const _edgeExerciseLibrary = <ExerciseDef>[
       'de': 'Schulterdrücken',
       'es': 'Press militar',
       'fr': 'Développé militaire',
+
+      'pt': 'Desenvolvimento militar',
     },
   ),
   ExerciseDef(
@@ -530,6 +597,8 @@ const _edgeExerciseLibrary = <ExerciseDef>[
       'de': 'Trizepsdrücken am Kabel',
       'es': 'Extensión de tríceps en polea',
       'fr': 'Extension des triceps à la poulie',
+
+      'pt': 'Tríceps na polia',
     },
   ),
   ExerciseDef(
@@ -542,6 +611,8 @@ const _edgeExerciseLibrary = <ExerciseDef>[
       'de': 'Trizepsstrecken über Kopf',
       'es': 'Extensión de tríceps sobre la cabeza',
       'fr': 'Extension des triceps au-dessus de la tête',
+
+      'pt': 'Tríceps francês',
     },
   ),
   ExerciseDef(
@@ -554,6 +625,8 @@ const _edgeExerciseLibrary = <ExerciseDef>[
       'de': 'Langhantelrudern',
       'es': 'Remo con barra',
       'fr': 'Rowing barre',
+
+      'pt': 'Remada curvada com barra',
     },
   ),
   ExerciseDef(
@@ -566,6 +639,8 @@ const _edgeExerciseLibrary = <ExerciseDef>[
       'de': 'Latziehen',
       'es': 'Jalón al pecho',
       'fr': 'Tirage vertical',
+
+      'pt': 'Puxada frontal',
     },
   ),
   ExerciseDef(
@@ -575,7 +650,12 @@ const _edgeExerciseLibrary = <ExerciseDef>[
     category: 'Back',
     equipment: ['Pull-up bar'],
     aliases: ['pull up', 'pull-ups'],
-    localizedLabels: {'de': 'Klimmzug', 'es': 'Dominada', 'fr': 'Traction'},
+    localizedLabels: {
+      'de': 'Klimmzug',
+      'es': 'Dominada',
+      'fr': 'Traction',
+      'pt': 'Barra fixa',
+    },
     bodyweight: true,
   ),
   ExerciseDef(
@@ -588,6 +668,8 @@ const _edgeExerciseLibrary = <ExerciseDef>[
       'de': 'Langhantelcurl',
       'es': 'Curl con barra',
       'fr': 'Curl barre',
+
+      'pt': 'Rosca direta com barra',
     },
   ),
   ExerciseDef(
@@ -600,6 +682,8 @@ const _edgeExerciseLibrary = <ExerciseDef>[
       'de': 'Kniebeuge',
       'es': 'Sentadilla trasera',
       'fr': 'Squat arrière',
+
+      'pt': 'Agachamento livre',
     },
   ),
   ExerciseDef(
@@ -612,6 +696,8 @@ const _edgeExerciseLibrary = <ExerciseDef>[
       'de': 'Frontkniebeuge',
       'es': 'Sentadilla frontal',
       'fr': 'Squat avant',
+
+      'pt': 'Agachamento frontal',
     },
   ),
   ExerciseDef(
@@ -624,6 +710,8 @@ const _edgeExerciseLibrary = <ExerciseDef>[
       'de': 'Kreuzheben',
       'es': 'Peso muerto',
       'fr': 'Soulevé de terre',
+
+      'pt': 'Levantamento terra',
     },
   ),
   ExerciseDef(
@@ -637,6 +725,8 @@ const _edgeExerciseLibrary = <ExerciseDef>[
       'de': 'Rumänisches Kreuzheben',
       'es': 'Peso muerto rumano',
       'fr': 'Soulevé de terre roumain',
+
+      'pt': 'Levantamento terra romeno',
     },
   ),
   ExerciseDef(
@@ -648,6 +738,8 @@ const _edgeExerciseLibrary = <ExerciseDef>[
       'de': 'Hip Thrust',
       'es': 'Empuje de cadera',
       'fr': 'Hip thrust',
+
+      'pt': 'Elevação pélvica',
     },
   ),
   ExerciseDef(
@@ -659,6 +751,8 @@ const _edgeExerciseLibrary = <ExerciseDef>[
       'de': 'Beinpresse',
       'es': 'Prensa de piernas',
       'fr': 'Presse à cuisses',
+
+      'pt': 'Leg press',
     },
   ),
   ExerciseDef(
@@ -668,7 +762,12 @@ const _edgeExerciseLibrary = <ExerciseDef>[
     category: 'Abs',
     equipment: ['none (bodyweight exercise)'],
     step: 0,
-    localizedLabels: {'de': 'Unterarmstütz', 'es': 'Plancha', 'fr': 'Gainage'},
+    localizedLabels: {
+      'de': 'Unterarmstütz',
+      'es': 'Plancha',
+      'fr': 'Gainage',
+      'pt': 'Prancha',
+    },
     bodyweight: true,
   ),
   ExerciseDef(
@@ -682,6 +781,8 @@ const _edgeExerciseLibrary = <ExerciseDef>[
       'de': 'Hängendes Beinheben',
       'es': 'Elevación de piernas colgado',
       'fr': 'Relevé de jambes suspendu',
+
+      'pt': 'Elevação de pernas na barra',
     },
     bodyweight: true,
   ),

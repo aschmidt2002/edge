@@ -8,6 +8,7 @@ import '../../integrations/hue.dart';
 import '../../integrations/intervals_icu.dart';
 import '../../integrations/weather.dart';
 import '../../l10n/display_text.dart';
+import '../../state/vitals_only.dart';
 import '../screens/coach.dart' show CoachSetup, coachSubtitle;
 import '../ui2.dart';
 import 'profile.dart' show SetRow, settingsGroup, goto;
@@ -26,6 +27,7 @@ class _ConnectedAppsState extends State<ConnectedApps> {
   bool _weather = false, _calendar = false, _busy = true;
   HueBridge? _hue;
   String? _hueRoomName;
+  bool _hueRoomSet = false; // a room is stored; its name may still be loading
 
   @override
   void initState() {
@@ -51,21 +53,27 @@ class _ConnectedAppsState extends State<ConnectedApps> {
     await _intervals.load();
     final w = await weatherEnabled(), cal = await calendarEnabled();
     final hue = await HueBridge.load();
-    String? roomName;
     final room = await hueRoom();
-    if (hue != null && room != null) {
-      try {
-        roomName = (await hue.rooms()).where((r) => r.id == room).firstOrNull?.name;
-      } catch (_) {} // bridge unreachable right now: the row still shows linked
-    }
     if (!mounted) return;
     setState(() {
       _weather = w;
       _calendar = cal;
       _hue = hue;
-      _hueRoomName = roomName;
+      _hueRoomSet = hue != null && room != null;
       _busy = false;
     });
+    // Name lookup hits the network: fill it in without keeping the rows dead.
+    if (hue != null && room != null) {
+      hue.rooms().then((rs) {
+        if (mounted && _hue == hue && _hueRoomName == null) {
+          final n = rs.where((r) => r.id == room).firstOrNull?.name;
+          setState(() {
+            _hueRoomName = n;
+            if (n == null) _hueRoomSet = false; // room deleted on the bridge
+          });
+        }
+      }).catchError((_) {}); // bridge unreachable right now: the row still shows linked
+    }
   }
 
   void _say(String msg) {
@@ -156,6 +164,7 @@ class _ConnectedAppsState extends State<ConnectedApps> {
     return showDialog<(String, String)>(
       context: context,
       builder: (d) => AlertDialog(
+        scrollable: true,
         title: Text(uiText(d, 'Connect intervals.icu')),
         content: Column(mainAxisSize: MainAxisSize.min, children: [
           Text(uiText(d, 'On intervals.icu open Settings, then Developer Settings, and copy your athlete ID and API key.'),
@@ -168,14 +177,19 @@ class _ConnectedAppsState extends State<ConnectedApps> {
         ]),
         actions: [
           TextButton(onPressed: () => Navigator.pop(d), child: Text(uiText(d, 'Cancel'))),
-          TextButton(
-              onPressed: () => id.text.trim().isEmpty || key.text.trim().isEmpty
-                  ? null
-                  : Navigator.pop(d, (id.text.trim(), key.text.trim())),
-              child: Text(uiText(d, 'Connect'))),
+          ListenableBuilder(
+              listenable: Listenable.merge([id, key]),
+              builder: (_, _) => TextButton(
+                  onPressed: id.text.trim().isEmpty || key.text.trim().isEmpty
+                      ? null
+                      : () => Navigator.pop(d, (id.text.trim(), key.text.trim())),
+                  child: Text(uiText(d, 'Connect')))),
         ],
       ),
-    );
+    ).whenComplete(() {
+      id.dispose();
+      key.dispose();
+    });
   }
 
   // ── weather / calendar ────────────────────────────────────────────────────
@@ -251,7 +265,10 @@ class _ConnectedAppsState extends State<ConnectedApps> {
           await hue.forget();
           await setHueRoom(null);
           if (!mounted) return;
-          setState(() => _hue = _hueRoomName = null);
+          setState(() {
+            _hue = _hueRoomName = null;
+            _hueRoomSet = false;
+          });
           if (!cleared) {
             _say('The bridge could not be reached, so a scheduled light change may still run once.');
           }
@@ -269,6 +286,7 @@ class _ConnectedAppsState extends State<ConnectedApps> {
         setState(() {
           _hue = hue;
           _hueRoomName = rooms.firstWhere((r) => r.id == pick).name;
+          _hueRoomSet = true;
         });
         _say('Set. Lights rise before your next alarm and dim at wind-down.');
       });
@@ -320,10 +338,15 @@ class _ConnectedAppsState extends State<ConnectedApps> {
                       sub: _intervals.authFailed
                           ? t('Sign-in expired. Tap to reconnect.')
                           : _intervals.signedIn
-                          ? t(_intervals.autoPush
-                              ? 'Sends recovery, HRV, resting heart rate and sleep each day'
-                              : 'Connected. Automatic sending is off.')
-                          : t('Send recovery and sleep, upload workouts'),
+                          ? t(!_intervals.autoPush
+                              ? 'Connected. Automatic sending is off.'
+                              // Vitals only sends no score (pushRecent).
+                              : VitalsOnlyMode.instance.on
+                              ? 'Sends HRV, resting heart rate, sleep, SpO2, respiration and steps each day'
+                              : 'Sends recovery, HRV, resting heart rate, sleep, SpO2, respiration and steps each day')
+                          : t(VitalsOnlyMode.instance.on
+                              ? 'Send sleep, vitals, SpO2, respiration and steps (last 7 days at once), upload workouts'
+                              : 'Send recovery and sleep, upload workouts'),
                       value: _intervals.signedIn ? on : '',
                       onTap: _tapIntervals),
                 ]),
@@ -344,9 +367,11 @@ class _ConnectedAppsState extends State<ConnectedApps> {
                       sub: _hue == null
                           ? t('Sunrise before your alarm, dim lights at wind-down')
                           : _hueRoomName == null
-                              ? t('Bridge linked. Pick a room.')
+                              ? t(_hueRoomSet
+                                  ? 'Sunrise before your alarm, dim lights at wind-down'
+                                  : 'Bridge linked. Pick a room.')
                               : t('$_hueRoomName follows your alarm and wind-down'),
-                      value: _hue != null && _hueRoomName != null ? on : '',
+                      value: _hue != null && _hueRoomSet ? on : '',
                       onTap: _tapHue),
                 ]),
               ],
